@@ -34,9 +34,9 @@ const
 
 type
   TDepthTriangle = record
-    Offset: Integer;
-    Depth: Single;
-    Transparent: Boolean;
+    Offset: Integer;      // 対応する頂点配列での三角形の始点。
+    Depth: Single;       // 現在の視点軸への投影距離。
+    Transparent: Boolean; // 同一深度なら不透明な面を先に送る。
   end;
 
 procedure TGlassesRenderer.Prepare(const Settings: TGlassesSettings);
@@ -82,35 +82,36 @@ begin
   Result := Normalize(Vec(-SY*Output.SX,SX*CY*Output.SY,CX*CY*Output.SZ));
 end;
 
+procedure AddDepthFaces(const Vertices: TArray<TVertexColorNorm>; const Axis: TVec3; Transparent: Boolean;
+  var Triangles: TArray<TDepthTriangle>; var Count: Integer);
+var
+  A, B, C: TVertexColorNorm;
+  J: Integer;
+begin
+  for J := 0 to Length(Vertices) div 3-1 do
+  begin
+    A := Vertices[3*J];
+    B := Vertices[3*J+1];
+    C := Vertices[3*J+2];
+    Triangles[Count].Depth := (A.X+B.X+C.X)*Axis.X+
+      (A.Y+B.Y+C.Y)*Axis.Y+(A.Z+B.Z+C.Z)*Axis.Z;
+    Triangles[Count].Offset := 3*J;
+    Triangles[Count].Transparent := Transparent;
+    Inc(Count);
+  end;
+end;
+
 procedure TGlassesRenderer.SortForView(const Axis: TVec3);
 var
   Triangles: TArray<TDepthTriangle>;
   I, Count: Integer;
 
-  procedure AddFaces(const Vertices: TArray<TVertexColorNorm>; Transparent: Boolean);
-  var
-    A, B, C: TVertexColorNorm;
-    J: Integer;
-  begin
-    for J := 0 to Length(Vertices) div 3-1 do
-    begin
-      A := Vertices[3*J];
-      B := Vertices[3*J+1];
-      C := Vertices[3*J+2];
-      Triangles[Count].Depth := (A.X+B.X+C.X)*Axis.X+
-        (A.Y+B.Y+C.Y)*Axis.Y+(A.Z+B.Z+C.Z)*Axis.Z;
-      Triangles[Count].Offset := 3*J;
-      Triangles[Count].Transparent := Transparent;
-      Inc(Count);
-    end;
-  end;
-
 begin
   if FSortedValid and CompareMem(@FSortedAxis,@Axis,SizeOf(Axis)) then Exit;
   SetLength(Triangles,(Length(FOpaque)+Length(FTransparent)) div 3);
   Count := 0;
-  AddFaces(FOpaque,False);
-  AddFaces(FTransparent,True);
+  AddDepthFaces(FOpaque,Axis,False,Triangles,Count);
+  AddDepthFaces(FTransparent,Axis,True,Triangles,Count);
   TArray.Sort<TDepthTriangle>(Triangles,TComparer<TDepthTriangle>.Construct(
     function(const A, B: TDepthTriangle): Integer
     begin

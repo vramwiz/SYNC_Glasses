@@ -7,7 +7,7 @@
 interface
 
 type
-  TGlassesKind = (gkFullRim);
+  TGlassesKind = (gkFullRim, gkRound);
   TGlassesDepthOrigin = (gdoHinge, gdoEar);
   TTempleDepthMode = (tdmNormal, tdmHideBehind, tdmReflectBehind);
   TPadStyle = (psIndependent, psIntegrated, psNone);
@@ -21,28 +21,28 @@ type
   TGlassesTrackSet = set of TGlassesTrack;
   TGlassesMaterial = (gmFrame, gmLens, gmTemple, gmTip, gmMetal, gmPad);
   TTrackDefinition = record
-    Name: PWideChar;
-    Group: TGlassesGroup;
-    Initial, Minimum, Maximum, Step: Double;
+    Name: PWideChar;                   // AviUtl2が保存にも使用する項目名。
+    Group: TGlassesGroup;              // 設定画面の所属ページ。
+    Initial, Minimum, Maximum, Step: Double; // 登録時の初期値、範囲、刻み。
   end;
   TMaterialDefinition = record
     Name: PWideChar;
     Color: Cardinal; // RRGGBB
   end;
   TGlassesSettings = record
-    Values: array[TGlassesTrack] of Double;
-    Colors: array[TGlassesMaterial] of Cardinal;
+    Values: array[TGlassesTrack] of Double;      // モデル座標、角度（度）、または百分率。
+    Colors: array[TGlassesMaterial] of Cardinal; // RRGGBBの部位別色。
     Kind: TGlassesKind;
-    DepthOrigin: TGlassesDepthOrigin;
-    TempleDepth: TTempleDepthMode;
-    Pads: TPadStyle;
+    DepthOrigin: TGlassesDepthOrigin;  // モデルのZ=0と回転時の支点。
+    TempleDepth: TTempleDepthMode;     // Z=0より奥のテンプルとモダンの扱い。
+    Pads: TPadStyle;                  // 鼻パッドの作り方と有無。
   end;
 
 const
   GroupNames: array[TGlassesGroup] of PWideChar =
     ('眼鏡の種類','ブリッジ','レンズ・リム','ヨロイ・丁番','テンプル',
      'モダン','鼻パッド・クリングス','色');
-  KindNames: array[TGlassesKind] of PWideChar = ('通常のフルリム');
+  KindNames: array[TGlassesKind] of PWideChar = ('通常のフルリム','丸眼鏡');
   DepthOriginNames: array[TGlassesDepthOrigin] of PWideChar = ('丁番（立ち絵向け）','耳（装着位置）');
   PadNames: array[TPadStyle] of PWideChar = ('独立型（クリングス付き）','フレーム一体型','なし');
   KindName: PWideChar = '種類';
@@ -83,7 +83,9 @@ const
     (Name:'金具色'; Color:$A69587), (Name:'鼻パッド色'; Color:$CCC2BA)
   );
 
+// 新規オブジェクトに使う初期値を返す。
 function DefaultGlassesSettings: TGlassesSettings;
+// 描画キャッシュの再利用と、編集差分の有無の判断に使う。
 function GlassesSettingsEqual(const A, B: TGlassesSettings): Boolean;
 // 値が有限であることを確かめ、ホストと同じ範囲に制限する。
 function LimitTrack(Track: TGlassesTrack; Value: Double): Double;

@@ -112,6 +112,7 @@
         <DCCReference Include="Source\Lib\Framebuffer\SYNC_MusicStudio_FramebufferCapture.pas"/>
         <DCCReference Include="Source\Common\Glasses_ReferenceFrame.pas"/>
         <DCCReference Include="Source\Plugin\Filter\Glasses_EditorHost.pas"/>
+        <DCCReference Include="Source\UI\Glasses_PreviewGeometry.pas"/>
         <DCCReference Include="Source\UI\Glasses_Preview.pas"/>
         <DCCReference Include="Source\Lib\ToolBar\ToolbarIcon.pas"/>
         <DCCReference Include="Source\Lib\ToolBar\ToolbarButtons.pas"/>

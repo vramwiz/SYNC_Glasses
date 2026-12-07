@@ -13,16 +13,16 @@ type
   TGlassesPart = (gpBridge, gpLens, gpRim, gpEndpiece, gpHinge, gpTemple,
     gpTip, gpPad, gpPadArm);
   TGlassesMeshPart = record
-    Kind: TGlassesPart;
-    Side: TGlassesSide;
-    Vertices: TArray<TVertexColorNorm>;
+    Kind: TGlassesPart;                // 描画順と専用画面の部位選択に使う。
+    Side: TGlassesSide;                // 同じ部品の左右を識別する。
+    Vertices: TArray<TVertexColorNorm>; // 法線付き三角形の頂点列。
   end;
   TGlassesModel = record
-    Parts: TArray<TGlassesMeshPart>;
-    AnchorWidth, AnchorHeight: Integer;
+    Parts: TArray<TGlassesMeshPart>;  // 部品ごとのメッシュを保持する。
+    AnchorWidth, AnchorHeight: Integer; // AviUtl2の選択枠の寸法。
   end;
 
-// ホスト描画とプレビューが共有する。設定値ごとにすべての接続点を再計算する。
+// 設定値から部品の接続点を再計算し、描画とプレビューが共有するメッシュを返す。
 function BuildGlasses(const Settings: TGlassesSettings): TGlassesModel;
 
 implementation
@@ -113,7 +113,7 @@ procedure BuildSide(const Settings: TGlassesSettings; Side: TGlassesSide;
 var
   Sign, I: Integer;
   P, Nasal, Outer, Pivot: TVec3;
-  Exponent, TiltS, TiltC, EndRadius, EndLength: Double;
+  LensHeight, Exponent, TiltS, TiltC, EndRadius, EndLength: Double;
 
   function Place(const Local: TVec3): TVec3;
   var
@@ -127,11 +127,19 @@ var
 begin
   Layout := Default(TSideLayout);
   Sign := BridgeSide[Side];
-  Exponent := 0.46+0.54*Settings.Values[gtLensShape]/100;
+  LensHeight := Settings.Values[gtLensHeight];
+  if Settings.Kind = gkRound then
+  begin
+    // 保存値を共有したまま、初期値では真円になる高さと丸みを使う。
+    LensHeight := LensHeight+(Tracks[gtLensWidth].Initial-Tracks[gtLensHeight].Initial);
+    Exponent := 1+(Settings.Values[gtLensShape]-Tracks[gtLensShape].Initial)*0.004;
+  end
+  else
+    Exponent := 0.46+0.54*Settings.Values[gtLensShape]/100;
   SinCos(DegToRad(Settings.Values[gtRimAngle]),TiltS,TiltC);
   for I := 0 to High(Layout.Contour) do
     Layout.Contour[I] := ContourPoint(2*Pi*I/ContourCount,
-      Settings.Values[gtLensWidth],Settings.Values[gtLensHeight],Exponent);
+      Settings.Values[gtLensWidth],LensHeight,Exponent);
   Nasal := Layout.Contour[NasalIndex];
   Pivot := Vec(Sign*Settings.Values[gtBridgeWidth]/2,0,FrontZ);
   Layout.RimCenter := Place(Vec(0,0,0));

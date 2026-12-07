@@ -13,12 +13,13 @@ uses Winapi.Windows, Winapi.Messages, System.Classes, System.Types, System.UITyp
 type
   TGlassesDialog = class(TForm)
   private
-    FOwnerWindow: HWND;
+    FOwnerWindow: HWND;              // ホスト所有。設定コールバック中の親ウィンドウ。
     FDpiContext: TDarkThemeDpiContext;
-    FLayoutDpi: Integer;
+    FLayoutDpi: Integer;             // 96 DPIの設計寸法を換算する現在値。
     FApplyingDpi: Boolean;
-    FSettings: TGlassesSettings;
+    FSettings: TGlassesSettings;    // 閉じるまで編集する設定値の控え。
     FReadOnly: TGlassesTrackSet;
+    FOnSettingsChange: TNotifyEvent;
     FPageToolbar: TToolbarButtons;
     FSettingsPane: TPanel;
     FPageControl: TPageControl;
@@ -34,13 +35,19 @@ type
     procedure UpdateToolbarSize;
     procedure UpdateLayout;
     procedure RefreshDpiMetrics(ADpi: Integer);
+    function CreatePane(Parent: TWinControl; Alignment: TAlign): TPanel;
+    function CreateCaption(Parent: TWinControl; const Text: string; X,Y: Integer): TLabel;
+    function CreateChoiceBox(Parent: TWinControl; Name: PWideChar; Y: Integer): TComboBox;
+    procedure AddFooterText(Footer: TPanel; RightEdge, Y: Integer; const Text: string);
     procedure BuildControls;
     procedure AddTrackEditor(Track: TGlassesTrack; Y: Integer);
     procedure ShowTrackValue(Track: TGlassesTrack);
     procedure SelectGroup(Sender: TObject; ATag: Integer);
+    procedure PreviewGroupSelected(Sender: TObject; Group: TGlassesGroup);
     procedure ToolbarKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure CMDialogKey(var Message: TCMDialogKey); message CM_DIALOGKEY;
     procedure SelectType(Sender: TObject);
+    procedure SettingsChanged;
     procedure CloseEditor(Sender: TObject);
     procedure UpdatePadControls;
     procedure ChangeSlider(Sender: TObject);
@@ -56,9 +63,16 @@ type
     // 呼び出し元が渡したウィンドウのDPIで初期レイアウトを構築する。
     constructor CreateEditor(OwnerWindow: HWND; ADpi: Integer; const Settings: TGlassesSettings;
       ReadOnly: TGlassesTrackSet; const Frame: TGlassesReferenceFrame);
+    // 採取済みフレームを表示用ビットマップへコピーする。
     procedure UpdateReference(const Frame: TGlassesReferenceFrame);
+    // 採取済みの表示と、編集中のメッシュを合成した表示を切り替える。
+    procedure UpdateScene(const Scene: TGlassesPreviewScene; const Settings: TGlassesSettings;
+      RenderDraft: Boolean);
     property LayoutDpi: Integer read FLayoutDpi;
+    // 閉じた画面からホストに渡す、編集中の設定値の控え。
     property Settings: TGlassesSettings read FSettings;
+    // 専用画面で変更が発生したとき、ホストにプレビュー更新を依頼する。
+    property OnSettingsChange: TNotifyEvent read FOnSettingsChange write FOnSettingsChange;
   end;
 
 implementation
@@ -231,6 +245,12 @@ begin
   FPreview.SetReference(Frame);
 end;
 
+procedure TGlassesDialog.UpdateScene(const Scene: TGlassesPreviewScene; const Settings: TGlassesSettings;
+  RenderDraft: Boolean);
+begin
+  FPreview.SetScene(Scene,Settings,RenderDraft);
+end;
+
 procedure TGlassesDialog.CreateParams(var Params: TCreateParams);
 begin
   inherited;
@@ -266,6 +286,47 @@ begin
   inherited;
 end;
 
+function TGlassesDialog.CreatePane(Parent: TWinControl; Alignment: TAlign): TPanel;
+begin
+  Result := TPanel.Create(Self);
+  Result.Parent := Parent;
+  Result.BevelOuter := bvNone;
+  Result.ParentBackground := False;
+  Result.ParentColor := False;
+  Result.Color := ShellColor;
+  Result.Align := Alignment;
+end;
+
+function TGlassesDialog.CreateCaption(Parent: TWinControl; const Text: string; X,Y: Integer): TLabel;
+begin
+  Result := TLabel.Create(Self);
+  Result.Parent := Parent;
+  Result.Caption := Text;
+  Result.Left := Px(X);
+  Result.Top := Px(Y);
+end;
+
+procedure TGlassesDialog.AddFooterText(Footer: TPanel; RightEdge, Y: Integer; const Text: string);
+var
+  StatusLabel: TLabel;
+begin
+  StatusLabel := CreateCaption(Footer,Text,12,Y);
+  StatusLabel.AutoSize := False;
+  StatusLabel.EllipsisPosition := epEndEllipsis;
+  StatusLabel.SetBounds(Px(12),Px(Y),Max(0,RightEdge-Px(24)),Px(18));
+  StatusLabel.Anchors := [akLeft,akTop,akRight];
+end;
+
+function TGlassesDialog.CreateChoiceBox(Parent: TWinControl; Name: PWideChar; Y: Integer): TComboBox;
+begin
+  Result := TDarkComboBox.Create(Self);
+  Result.Parent := Parent;
+  TDarkComboBox(Result).DpiContext := FDpiContext;
+  Result.Font.Name := Font.Name;
+  DesignBounds(Result,FieldLeft,Y+20,FieldRight-FieldLeft,24);
+  CreateCaption(Parent,Name,FieldLeft,Y).FocusControl := Result;
+end;
+
 procedure TGlassesDialog.BuildControls;
 var
   ToolbarRow, RightPane, PreviewHelp, Footer: TPanel;
@@ -283,49 +344,8 @@ var
   Button, CloseButton: TDarkButton;
   LabelControl: TLabel;
 
-  function Pane(AParent: TWinControl; Alignment: TAlign): TPanel;
-  begin
-    Result := TPanel.Create(Self);
-    Result.Parent := AParent;
-    Result.BevelOuter := bvNone;
-    Result.ParentBackground := False;
-    Result.ParentColor := False;
-    Result.Color := ShellColor;
-    Result.Align := Alignment;
-  end;
-
-  function CaptionLabel(AParent: TWinControl; const Text: string; X,Y: Integer): TLabel;
-  begin
-    Result := TLabel.Create(Self);
-    Result.Parent := AParent;
-    Result.Caption := Text;
-    Result.Left := Px(X);
-    Result.Top := Px(Y);
-  end;
-
-  procedure FooterText(const Text: string; Y: Integer);
-  var
-    StatusLabel: TLabel;
-  begin
-    StatusLabel := CaptionLabel(Footer,Text,12,Y);
-    StatusLabel.AutoSize := False;
-    StatusLabel.EllipsisPosition := epEndEllipsis;
-    StatusLabel.SetBounds(Px(12),Px(Y),Max(0,CloseButton.Left-Px(24)),Px(18));
-    StatusLabel.Anchors := [akLeft,akTop,akRight];
-  end;
-
-  function ChoiceBox(AParent: TWinControl; Name: PWideChar; Y: Integer): TComboBox;
-  begin
-    Result := TDarkComboBox.Create(Self);
-    Result.Parent := AParent;
-    TDarkComboBox(Result).DpiContext := FDpiContext;
-    Result.Font.Name := Font.Name;
-    DesignBounds(Result,FieldLeft,Y+20,FieldRight-FieldLeft,24);
-    CaptionLabel(AParent,Name,FieldLeft,Y).FocusControl := Result;
-  end;
-
 begin
-  Footer := Pane(Self,alBottom);
+  Footer := CreatePane(Self,alBottom);
   Footer.Height := Px(50);
   CloseButton := TDarkButton.Create(Self);
   CloseButton.Parent := Footer;
@@ -337,7 +357,7 @@ begin
   CloseButton.OnClick := CloseEditor;
 
   ButtonSize := Px(ToolbarButtonSize);
-  ToolbarRow := Pane(Self,alTop);
+  ToolbarRow := CreatePane(Self,alTop);
   ToolbarRow.Height := Px(ToolbarButtonSize+12);
   ToolbarRow.Color := RailColor;
   Images := TImageList.Create(Self);
@@ -358,7 +378,7 @@ begin
     TToolbarIconKeyAccess(Icon).OnKeyDown := ToolbarKeyDown;
   end;
 
-  FSettingsPane := Pane(Self,alLeft);
+  FSettingsPane := CreatePane(Self,alLeft);
   FSettingsPane.Width := Px(296);
   FSettingsPane.AlignWithMargins := True;
   FSettingsPane.Margins.SetBounds(Px(12),Px(10),0,0);
@@ -379,7 +399,7 @@ begin
     FPages[Group].BorderStyle := bsNone;
     FPages[Group].Color := SheetColor;
     FPages[Group].VertScrollBar.Tracking := True;
-    LabelControl := CaptionLabel(FPages[Group],GroupNames[Group],FieldLeft,13);
+    LabelControl := CreateCaption(FPages[Group],GroupNames[Group],FieldLeft,13);
     LabelControl.Font.Style := [fsBold];
     LabelControl.Font.Size := 15;
     with TShape.Create(Self) do
@@ -393,31 +413,31 @@ begin
     case Group of
       ggKind:
         begin
-          FKind := ChoiceBox(FPages[Group],KindName,Y);
+          FKind := CreateChoiceBox(FPages[Group],KindName,Y);
           for Kind := Low(TGlassesKind) to High(TGlassesKind) do FKind.Items.Add(KindNames[Kind]);
           FKind.ItemIndex := Ord(FSettings.Kind);
           FKind.OnChange := SelectType;
           Inc(Y,55);
-          FDepthOrigin := ChoiceBox(FPages[Group],DepthOriginName,Y);
+          FDepthOrigin := CreateChoiceBox(FPages[Group],DepthOriginName,Y);
           for DepthOrigin := Low(TGlassesDepthOrigin) to High(TGlassesDepthOrigin) do
             FDepthOrigin.Items.Add(DepthOriginNames[DepthOrigin]);
           FDepthOrigin.ItemIndex := Ord(FSettings.DepthOrigin);
           FDepthOrigin.OnChange := SelectType;
-          CaptionLabel(FPages[Group],'AviUtl2で回転するときの支点の奥行き',FieldLeft,Y+48);
+          CreateCaption(FPages[Group],'AviUtl2で回転するときの支点の奥行き',FieldLeft,Y+48);
         end;
       ggTemple:
         begin
-          FTempleDepth := ChoiceBox(FPages[Group],TempleDepthName,Y);
+          FTempleDepth := CreateChoiceBox(FPages[Group],TempleDepthName,Y);
           for TempleDepth := Low(TTempleDepthMode) to High(TTempleDepthMode) do
             FTempleDepth.Items.Add(TempleDepthNames[TempleDepth]);
           FTempleDepth.ItemIndex := Ord(FSettings.TempleDepth);
           FTempleDepth.OnChange := SelectType;
-          CaptionLabel(FPages[Group],'テンプルとモダンに適用。境界はZ=0。',FieldLeft,Y+48);
+          CreateCaption(FPages[Group],'テンプルとモダンに適用。境界はZ=0。',FieldLeft,Y+48);
           Inc(Y,70);
         end;
       ggPad:
         begin
-          FPads := ChoiceBox(FPages[Group],PadName,Y);
+          FPads := CreateChoiceBox(FPages[Group],PadName,Y);
           for Pads := Low(TPadStyle) to High(TPadStyle) do FPads.Items.Add(PadNames[Pads]);
           FPads.ItemIndex := Ord(FSettings.Pads);
           FPads.OnChange := SelectType;
@@ -447,27 +467,27 @@ begin
         Button.Hint := Materials[Material].Name;
         Button.ShowHint := True;
         Button.OnClick := ChangeColor;
-        CaptionLabel(FPages[Group],Materials[Material].Name,FieldLeft,Y+5).FocusControl := Button;
+        CreateCaption(FPages[Group],Materials[Material].Name,FieldLeft,Y+5).FocusControl := Button;
         Inc(Y,36);
       end;
   end;
 
   if FReadOnly = [] then
-    FooterText('閉じると変更をAviUtl2へ反映します。',14)
+    AddFooterText(Footer,CloseButton.Left,14,'閉じると変更をAviUtl2へ反映します。')
   else
   begin
-    FooterText('閉じると変更をAviUtl2へ反映します。',6);
-    FooterText('移動設定のある項目はAviUtl2の標準設定で編集できます。',25);
+    AddFooterText(Footer,CloseButton.Left,6,'閉じると変更をAviUtl2へ反映します。');
+    AddFooterText(Footer,CloseButton.Left,25,'移動設定のある項目はAviUtl2の標準設定で編集できます。');
   end;
   SelectGroup(Self,Ord(ggKind));
   ActiveControl := FPageToolbar.Items[Ord(ggKind)];
 
-  RightPane := Pane(Self,alClient);
+  RightPane := CreatePane(Self,alClient);
   RightPane.AlignWithMargins := True;
   RightPane.Margins.SetBounds(Px(12),Px(10),Px(12),0);
-  PreviewHelp := Pane(RightPane,alBottom);
+  PreviewHelp := CreatePane(RightPane,alBottom);
   PreviewHelp.Height := Px(27);
-  LabelControl := CaptionLabel(PreviewHelp,'ホイールで拡大・縮小　ドラッグで移動',0,5);
+  LabelControl := CreateCaption(PreviewHelp,'クリックで部位選択　ドラッグで移動　ホイールで拡大・縮小',0,5);
   LabelControl.Font.Color := MutedText;
   LabelControl.AutoSize := False;
   LabelControl.EllipsisPosition := epEndEllipsis;
@@ -477,6 +497,7 @@ begin
   FPreview := TGlassesPreview.Create(Self);
   FPreview.Parent := RightPane;
   FPreview.Align := alClient;
+  FPreview.OnGroupSelected := PreviewGroupSelected;
   UpdatePadControls;
 end;
 
@@ -539,6 +560,12 @@ begin
   FPageControl.ActivePageIndex := ATag;
   for Group := Low(TGlassesGroup) to High(TGlassesGroup) do
     FPageToolbar.Items[Ord(Group)].Down := Ord(Group) = ATag;
+  if Assigned(FPreview) then FPreview.UpdateGroup(TGlassesGroup(ATag));
+end;
+
+procedure TGlassesDialog.PreviewGroupSelected(Sender: TObject; Group: TGlassesGroup);
+begin
+  SelectGroup(Self,Ord(Group));
 end;
 
 procedure TGlassesDialog.ToolbarKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
@@ -584,6 +611,12 @@ begin
   FSettings.TempleDepth := TTempleDepthMode(FTempleDepth.ItemIndex);
   FSettings.Pads := TPadStyle(FPads.ItemIndex);
   UpdatePadControls;
+  SettingsChanged;
+end;
+
+procedure TGlassesDialog.SettingsChanged;
+begin
+  if Assigned(FOnSettingsChange) then FOnSettingsChange(Self);
 end;
 
 procedure TGlassesDialog.UpdatePadControls;
@@ -605,11 +638,39 @@ end;
 procedure TGlassesDialog.ChangeSlider(Sender: TObject);
 var
   Track: TGlassesTrack;
+  Value: Double;
 begin
   Track := TGlassesTrack(TDarkHorizontalTrackBar(Sender).Tag);
   if not FSliders[Track].Enabled then Exit;
-  FSettings.Values[Track] := LimitTrack(Track,FSliders[Track].Position*Tracks[Track].Step);
+  Value := LimitTrack(Track,FSliders[Track].Position*Tracks[Track].Step);
+  if FSettings.Values[Track] = Value then Exit;
+  FSettings.Values[Track] := Value;
   ShowTrackValue(Track);
+  SettingsChanged;
+end;
+
+procedure ApplyPickerTheme(Container: TWinControl);
+var
+  I: Integer;
+  Control: TControl;
+begin
+  for I := 0 to Container.ControlCount-1 do
+  begin
+    Control := Container.Controls[I];
+    if Control is TPanel then
+    begin
+      TPanel(Control).ParentBackground := False;
+      TPanel(Control).Color := DarkThemePanelBackground;
+      TPanel(Control).Font.Color := DarkThemePanelText;
+    end;
+    if Control is TEdit then
+    begin
+      TEdit(Control).Color := DarkThemeEditBackground;
+      TEdit(Control).Font.Color := DarkThemeEditText;
+      SetWindowTheme(TEdit(Control).Handle,'DarkMode_CFD',nil);
+    end;
+    if Control is TWinControl then ApplyPickerTheme(TWinControl(Control));
+  end;
 end;
 
 procedure TGlassesDialog.ChangeColor(Sender: TObject);
@@ -617,30 +678,6 @@ var
   Material: TGlassesMaterial;
   Color: TColor;
   Picker: TFormColorPickerDialog;
-
-  procedure ApplyPickerTheme(Container: TWinControl);
-  var
-    I: Integer;
-    Control: TControl;
-  begin
-    for I := 0 to Container.ControlCount-1 do
-    begin
-      Control := Container.Controls[I];
-      if Control is TPanel then
-      begin
-        TPanel(Control).ParentBackground := False;
-        TPanel(Control).Color := DarkThemePanelBackground;
-        TPanel(Control).Font.Color := DarkThemePanelText;
-      end;
-      if Control is TEdit then
-      begin
-        TEdit(Control).Color := DarkThemeEditBackground;
-        TEdit(Control).Font.Color := DarkThemeEditText;
-        SetWindowTheme(TEdit(Control).Handle,'DarkMode_CFD',nil);
-      end;
-      if Control is TWinControl then ApplyPickerTheme(TWinControl(Control));
-    end;
-  end;
 
 begin
   Material := TGlassesMaterial(TDarkButton(Sender).Tag);
@@ -664,6 +701,7 @@ begin
   FSettings.Colors[Material] := Cardinal(GetRValue(Color)) shl 16 or
     Cardinal(GetGValue(Color)) shl 8 or GetBValue(Color);
   FSwatches[Material].Brush.Color := Color;
+  SettingsChanged;
 end;
 
 end.

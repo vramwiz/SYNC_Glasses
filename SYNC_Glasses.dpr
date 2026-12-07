@@ -31,6 +31,7 @@ uses
   SYNC_MusicStudio_FramebufferCapture in 'Source\Lib\Framebuffer\SYNC_MusicStudio_FramebufferCapture.pas',
   Glasses_ReferenceFrame in 'Source\Common\Glasses_ReferenceFrame.pas',
   Glasses_EditorHost in 'Source\Plugin\Filter\Glasses_EditorHost.pas',
+  Glasses_PreviewGeometry in 'Source\UI\Glasses_PreviewGeometry.pas',
   Glasses_Preview in 'Source\UI\Glasses_Preview.pas',
   ToolbarIcon in 'Source\Lib\ToolBar\ToolbarIcon.pas',
   ToolbarButtons in 'Source\Lib\ToolBar\ToolbarButtons.pas',

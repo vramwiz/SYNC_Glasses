@@ -8,6 +8,7 @@ interface
 
 uses Vcl.ImgList;
 
+// 呼び出し元の画像リストを、ボタン寸法に合わせて再作成する。
 procedure BuildGlassesPageIcons(Images: TCustomImageList; ButtonSize: Integer);
 
 implementation

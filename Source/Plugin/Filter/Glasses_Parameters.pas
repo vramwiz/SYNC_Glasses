@@ -10,16 +10,19 @@ uses AviUtl2FilterTypes, Glasses_Settings;
 
 type
   TGlassesEditValues = record
-    Settings: TGlassesSettings;
-    ReadOnly: TGlassesTrackSet;
-    TrackText: array[TGlassesTrack] of UTF8String;
+    Settings: TGlassesSettings;                  // 専用画面が編集する開始時の控え。
+    ReadOnly: TGlassesTrackSet;                   // 移動設定など、専用画面から保存しない項目。
+    TrackText: array[TGlassesTrack] of UTF8String; // 差分の照合と失敗時の復元に使うホスト表記。
     ColorText: array[TGlassesMaterial] of UTF8String;
     KindText, PadText, DepthOriginText, TempleDepthText: UTF8String;
   end;
 
+// DLLが所有する項目および設定ボタンを、ホストに公開する表へ登録する。
 procedure RegisterGlassesParameters(EditCallback: TFilterItemButtonCallback2);
+// 編集コールバック中にホストの値を読み、文字列は編集画面が使える控えにする。
 function ReadGlassesEditValues(Edit: PEDIT_SECTION; Obj: OBJECT_HANDLE;
   Effect: PWideChar): TGlassesEditValues;
+// 編集で変わった項目を保存し、一部が失敗したときは適用済みの値を元に戻す。
 procedure WriteGlassesEditValues(Edit: PEDIT_SECTION; Obj: OBJECT_HANDLE;
   Effect: PWideChar; const Original: TGlassesEditValues; const Changed: TGlassesSettings);
 // フレームの描画値をホスト管理の項目から読み取る。
@@ -204,6 +207,7 @@ begin
     Inc(Applied);
   end;
   if Applied = Count then Exit;
+  // 途中で失敗したら、適用の逆順でホストの値を元に戻す。
   RollbackOK := True;
   for I := Applied-1 downto 0 do
     if not WriteItem(Changes[I].Name,Changes[I].Before) then RollbackOK := False;

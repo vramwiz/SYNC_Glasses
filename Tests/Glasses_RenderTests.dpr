@@ -34,7 +34,10 @@ var
   HostInfo: TEDIT_INFO;
   Scene: TSCENE_INFO;
   Framebuffer: ID3D11Texture2D;
-  FramebufferCalls: Integer;
+  LiveEditPending: Boolean;
+  PreviewBeforeEdit: string;
+  LiveDeadline: UInt64;
+  BackgroundReads, RenderedReads: Integer;
   Captured: TMemoryStream;
   SettingsText: TDictionary<string,UTF8String>;
   Video: TFILTER_PROC_VIDEO;
@@ -315,7 +318,56 @@ begin
   Writeln('Temple depth: exact Z=0 intersections, preserved normals and winding, both origins and folding.');
 end;
 
-procedure CheckModels;
+procedure CheckRoundLens;
+var
+  S: TGlassesSettings;
+  Lens: TArray<TVertexColorNorm>;
+  V: TVertexColorNorm;
+  Bounds: TRectF;
+  Center: TPointF;
+  HasDeformedEdge: Boolean;
+
+  procedure UpdateLens;
+  var
+    Point: TVertexColorNorm;
+  begin
+    Lens := Part(BuildGlasses(S),gpLens,gsRight);
+    Check(Length(Lens) > 0,'Round lens missing');
+    Bounds := TRectF.Create(Lens[0].X,Lens[0].Y,Lens[0].X,Lens[0].Y);
+    for Point in Lens do
+    begin
+      Bounds.Left := Min(Bounds.Left,Point.X);
+      Bounds.Top := Min(Bounds.Top,Point.Y);
+      Bounds.Right := Max(Bounds.Right,Point.X);
+      Bounds.Bottom := Max(Bounds.Bottom,Point.Y);
+    end;
+    Center := Bounds.CenterPoint;
+  end;
+
+begin
+  S := DefaultGlassesSettings;
+  S.Kind := gkRound;
+  UpdateLens;
+  Check(Abs(Bounds.Width-Bounds.Height)<0.001,'Default round lens is not circular');
+  for V in Lens do
+    if V.NZ = 0 then
+      Check(Abs(Hypot(V.X-Center.X,V.Y-Center.Y)-Bounds.Width/2)<0.001,'Round lens edge radius');
+  S.Values[gtLensShape] := 70;
+  UpdateLens;
+  HasDeformedEdge := False;
+  for V in Lens do
+    if (V.NZ = 0) and (Abs(Hypot(V.X-Center.X,V.Y-Center.Y)-Bounds.Width/2)>0.1) then
+      HasDeformedEdge := True;
+  Check(HasDeformedEdge,'Round lens contour adjustment had no effect');
+  S.Values[gtLensWidth] := S.Values[gtLensWidth]+8;
+  S.Values[gtLensHeight] := S.Values[gtLensHeight]-5;
+  UpdateLens;
+  Check((Abs(Bounds.Width-Tracks[gtLensWidth].Initial-8)<0.001) and
+    (Abs(Bounds.Height-Tracks[gtLensWidth].Initial+5)<0.001),'Round lens dimensions are not independent');
+  Writeln('Round lens: circular default, adjustable contour and independent width/height.');
+end;
+
+procedure CheckModels(Kind: TGlassesKind);
 var
   S: TGlassesSettings;
   Model: TGlassesModel;
@@ -330,6 +382,7 @@ begin
   for I := 0 to 6 do
   begin
     S := DefaultGlassesSettings;
+    S.Kind := Kind;
     S.DepthOrigin := gdoEar;
     S.Values[gtBridgeWidth] := 14+I*6;
     S.Values[gtLensWidth] := 38+I*7;
@@ -345,7 +398,10 @@ begin
     Pitch := DegToRad(S.Values[gtTemplePitch]+S.Values[gtJointCorrection]);
     Depth := S.Values[gtEndpieceLength]*0.78;
     Front := -Depth-S.Values[gtTempleLength]*Cos(Yaw)*Cos(Pitch);
-    Shape := 0.46+0.54*S.Values[gtLensShape]/100;
+    if Kind = gkRound then
+      Shape := 1+(S.Values[gtLensShape]-Tracks[gtLensShape].Initial)*0.004
+    else
+      Shape := 0.46+0.54*S.Values[gtLensShape]/100;
     T := DegToRad(S.Values[gtRimAngle]);
     Across := Power(Cos(Pi/8),Shape)*S.Values[gtLensWidth];
     Down := Across*Sin(T);
@@ -377,6 +433,7 @@ begin
   for I := 0 to 63 do
   begin
     S := DefaultGlassesSettings;
+    S.Kind := Kind;
     for Track := Low(TGlassesTrack) to High(TGlassesTrack) do
     begin
       J := Random(5);
@@ -398,7 +455,7 @@ begin
     Check((Length(Part(Model,gpPadArm,gsLeft)) > 0) = (S.Pads = psIndependent),'Pad arm style');
     Check((Length(Part(Model,gpPad,gsRight)) > 0) = (S.Pads <> psNone),'Pad style');
   end;
-  Writeln('Mesh: bridge, endpiece, temple/tip joints, Z=0 ear plane, 7 folded fits, 64 extreme models.');
+  Writeln('Mesh kind ',Ord(Kind),': bridge, endpiece, temple/tip joints, Z=0 ear plane, 7 folded fits, 64 extreme models.');
 end;
 
 function GetItem(Handle: OBJECT_HANDLE; Effect, Name: LPCWSTR): PAnsiChar; cdecl;
@@ -417,20 +474,13 @@ begin
   if not Result then Exit;
   SettingsText[Name] := UTF8String(Value);
   Inc(Writes);
+  if string(Name) = Tracks[gtBridgeWidth].Name then
+    PFILTER_ITEM_TRACK(FindItem(Name))^.Value := StrToFloat(UTF8ToString(UTF8String(Value)),TFormatSettings.Invariant);
 end;
 
 function MockFocusObject: OBJECT_HANDLE; cdecl;
 begin
   Result := @Obj;
-end;
-
-function MockObjectLocation(Handle: OBJECT_HANDLE): TOBJECT_LAYER_FRAME; cdecl;
-begin
-  Result := Default(TOBJECT_LAYER_FRAME);
-  if Handle <> @Obj then Exit;
-  Result.Layer := Obj.EffectLayer;
-  Result.StartFrame := 5;
-  Result.EndFrame := 180;
 end;
 
 function MockFindEffect(Handle: OBJECT_HANDLE; Effect: LPCWSTR): EFFECT_HANDLE; cdecl;
@@ -453,23 +503,9 @@ end;
 
 function MockFramebuffer: Pointer; cdecl;
 begin
-  Check(DrawCalls > 0,'AviUtl2 framebuffer must be captured after DrawPoly');
-  Inc(FramebufferCalls);
+  if DrawCalls = 0 then Inc(BackgroundReads)
+  else Inc(RenderedReads);
   Result := Pointer(Framebuffer);
-end;
-
-procedure MockSetCursor(Layer, Frame: Integer); cdecl;
-begin
-  if (Layer <> HostInfo.Layer) or (Frame <> HostInfo.Frame) then Exit;
-  // 同時に出る参照フレームは取得せず、同じシーンの現在フレームだけを使う。
-  Scene.Flag := SCENE_FLAG_REFERENCE_FRAME;
-  DrawFrame;
-  Scene.Flag := 0;
-  Inc(Obj.EffectID);
-  DrawFrame;
-  Dec(Obj.EffectID);
-  DrawFrame;
-  DrawFrame;
 end;
 
 procedure PrepareMockFramebuffer;
@@ -538,8 +574,6 @@ begin
   HostEdit.FindEffect := MockFindEffect;
   HostEdit.GetObjectID := MockObjectID;
   HostEdit.GetEffectID := MockEffectID;
-  HostEdit.GetObjectLayerFrame := MockObjectLocation;
-  HostEdit.SetCursorLayerFrame := MockSetCursor;
   Video.Scene := @Scene;
   Video.Edit := @HostEdit;
   Video.GetFramebufferTexture2D := MockFramebuffer;
@@ -579,13 +613,14 @@ end;
 
 function PrintWindow(Window: HWND; DC: HDC; Flags: UINT): BOOL; stdcall; external 'user32.dll';
 
-procedure CaptureWindow(Window: HWND; const FileName: string; ExpectHostFrame: Boolean = True);
+procedure CaptureWindow(Window: HWND; const FileName: string);
 var
   Bitmap: Vcl.Graphics.TBitmap;
   Png: TPngImage;
   Bounds: TRect;
   Preview: HWND;
   Sample: TPoint;
+  ActualColor: TColor;
   Fit, ImageWidth, ImageHeight: Double;
 begin
   GetWindowRect(Window,Bounds);
@@ -595,41 +630,135 @@ begin
     Bitmap.PixelFormat := pf24bit;
     Bitmap.SetSize(Bounds.Right-Bounds.Left,Bounds.Bottom-Bounds.Top);
     Check(PrintWindow(Window,Bitmap.Canvas.Handle,0),'Window capture failed');
-    if ExpectHostFrame then
-    begin
-      Preview := VisibleChild(Window,'TGlassesPreview','');
-      Check(Preview <> 0,'Preview surface');
-      GetWindowRect(Preview,Bounds);
-      Fit := Min((Bounds.Width-2)/Scene.Width,(Bounds.Height-2)/Scene.Height);
-      ImageWidth := Scene.Width*Fit;
-      ImageHeight := Scene.Height*Fit;
-      Sample := Point(Bounds.Left+Round((Bounds.Width-ImageWidth)/2+ImageWidth*0.10),
-        Bounds.Top+Round((Bounds.Height-ImageHeight)/2+ImageHeight*0.15));
-      GetWindowRect(Window,Bounds);
-      Check(ColorToRGB(Bitmap.Canvas.Pixels[Sample.X-Bounds.Left,Sample.Y-Bounds.Top]) = TColor(RGB(83,121,156)),
-        'GPU background color was not displayed in the preview');
-    end;
+    Preview := VisibleChild(Window,'TGlassesPreview','');
+    Check(Preview <> 0,'Preview surface');
+    GetWindowRect(Preview,Bounds);
+    Fit := Min((Bounds.Width-2)/Scene.Width,(Bounds.Height-2)/Scene.Height);
+    ImageWidth := Scene.Width*Fit;
+    ImageHeight := Scene.Height*Fit;
+    Sample := Point(Bounds.Left+Round((Bounds.Width-ImageWidth)/2+ImageWidth*0.10),
+      Bounds.Top+Round((Bounds.Height-ImageHeight)/2+ImageHeight*0.15));
+    GetWindowRect(Window,Bounds);
+    ActualColor := ColorToRGB(Bitmap.Canvas.Pixels[Sample.X-Bounds.Left,Sample.Y-Bounds.Top]);
     Png.Assign(Bitmap);
     Png.SaveToFile(FileName);
+    Check(ActualColor = TColor(RGB(83,121,156)),Format(
+      'GPU frame color in preview was %x, expected %x',[ActualColor,RGB(83,121,156)]));
   finally
     Png.Free;
     Bitmap.Free;
   end;
 end;
 
+function PreviewHash(Window: HWND): string;
+var
+  Preview: HWND;
+  Bounds: TRect;
+  Bitmap: Vcl.Graphics.TBitmap;
+  Stream: TMemoryStream;
+begin
+  Preview := VisibleChild(Window,'TGlassesPreview','');
+  Check(Preview <> 0,'Preview surface');
+  GetClientRect(Preview,Bounds);
+  Bitmap := Vcl.Graphics.TBitmap.Create;
+  Stream := TMemoryStream.Create;
+  try
+    Bitmap.PixelFormat := pf24bit;
+    Bitmap.SetSize(Bounds.Width,Bounds.Height);
+    Check(PrintWindow(Preview,Bitmap.Canvas.Handle,1),'Preview capture failed');
+    Bitmap.SaveToStream(Stream);
+    Stream.Position := 0;
+    Result := THashSHA2.GetHashString(Stream);
+  finally
+    Stream.Free;
+    Bitmap.Free;
+  end;
+end;
+
+function TrackbarFor(Window: HWND; Track: TGlassesTrack): HWND;
+var
+  ParentPage: HWND;
+  MinTick, MaxTick: Integer;
+begin
+  Result := VisibleChild(Window,'TDarkHorizontalTrackBar','');
+  if Result = 0 then Exit;
+  ParentPage := GetParent(Result);
+  MinTick := Round(Tracks[Track].Minimum/Tracks[Track].Step);
+  MaxTick := Round(Tracks[Track].Maximum/Tracks[Track].Step);
+  while (Result <> 0) and ((SendMessage(Result,TBM_GETRANGEMIN,0,0) <> MinTick) or
+    (SendMessage(Result,TBM_GETRANGEMAX,0,0) <> MaxTick)) do
+    Result := FindWindowEx(ParentPage,Result,'TDarkHorizontalTrackBar',nil);
+end;
+
+procedure CheckPreviewPicking(Window, Toolbar: HWND);
+var
+  Preview, KindIcon: HWND;
+  Bounds: TRect;
+  Bridge, Lens, PanEnd, WheelPoint: TPoint;
+  Scale: Double;
+  Before, Zoomed: string;
+
+  procedure Click(Control: HWND; const Point: TPoint);
+  begin
+    SendMessage(Control,WM_LBUTTONDOWN,MK_LBUTTON,MakeLParam(Point.X,Point.Y));
+    SendMessage(Control,WM_LBUTTONUP,0,MakeLParam(Point.X,Point.Y));
+  end;
+
+begin
+  Preview := VisibleChild(Window,'TGlassesPreview','');
+  KindIcon := VisibleChild(Toolbar,'TToolbarIconItem',GroupNames[ggKind]);
+  Check((Preview <> 0) and (KindIcon <> 0),'Preview or toolbar icon missing');
+  GetClientRect(Preview,Bounds);
+  Scale := Min((Bounds.Width-2)/Scene.Width,(Bounds.Height-2)/Scene.Height);
+  Bridge := Point(Bounds.Width div 2,Round(Bounds.Height/2+Output.Y*Scale));
+  Lens := Point(Round(Bridge.X+42*Output.SX*Scale),Round(Bridge.Y+10*Output.SY*Scale));
+
+  Before := PreviewHash(Window);
+  Click(Preview,Bridge);
+  Check(TrackbarFor(Window,gtBridgeWidth) <> 0,'Clicking the bridge did not open its page');
+  Check(PreviewHash(Window) <> Before,'The selected bridge did not show an arrow');
+  CaptureWindow(Window,TPath.Combine(ExtractFilePath(SnapshotPath),'PreviewSelection.png'));
+
+  Click(Preview,Lens);
+  Check(TrackbarFor(Window,gtLensWidth) <> 0,'Clicking the lens did not open its page');
+  Click(KindIcon,Point(10,10));
+  Check(PreviewHash(Window) = Before,'Changing to the type page did not clear the arrow');
+
+  PanEnd := Point(Bridge.X+28,Bridge.Y+18);
+  SendMessage(Preview,WM_LBUTTONDOWN,MK_LBUTTON,MakeLParam(Bridge.X,Bridge.Y));
+  SendMessage(Preview,WM_MOUSEMOVE,MK_LBUTTON,MakeLParam(PanEnd.X,PanEnd.Y));
+  SendMessage(Preview,WM_LBUTTONUP,0,MakeLParam(PanEnd.X,PanEnd.Y));
+  Check(VisibleChild(Window,'TDarkHorizontalTrackBar','') = 0,'Dragging unexpectedly switched pages');
+  Check(PreviewHash(Window) <> Before,'Dragging did not pan the image');
+
+  WheelPoint := PanEnd;
+  ClientToScreen(Preview,WheelPoint);
+  Before := PreviewHash(Window);
+  SendMessage(Preview,WM_MOUSEWHEEL,MakeWParam(0,120),MakeLParam(WheelPoint.X,WheelPoint.Y));
+  Zoomed := PreviewHash(Window);
+  Check(Zoomed <> Before,'Wheel zoom no longer works');
+  Click(Preview,PanEnd);
+  Check(TrackbarFor(Window,gtBridgeWidth) <> 0,'Picking did not follow the panned and zoomed image');
+  Click(Preview,Point(6,6));
+  Check(PreviewHash(Window) = Zoomed,'Clicking the background did not clear the arrow');
+  Check(TrackbarFor(Window,gtBridgeWidth) <> 0,'Clicking the background switched pages');
+end;
+
 procedure OperateDialog(Window: HWND);
 var
-  Toolbar, Icon, Slider, ParentPage, OriginBox: HWND;
+  Toolbar, Icon, Slider, ParentPage, OriginBox, CloseButton: HWND;
   Group: TGlassesGroup;
   Track: TGlassesTrack;
   NewValue: Double;
-  MinTick, MaxTick, ChoiceCount, ExpectedChoice, NewChoice: Integer;
+  ExpectedChoice, NewChoice: Integer;
+  FirstOption: string;
+  ChoiceText: array[0..255] of WideChar;
   DepthPreviewName: string;
 begin
   Check(VisibleChild(Window,'TDarkButton','閉じる') <> 0,'Dark close button');
   Check(VisibleChild(Window,'TButton','キャンセル') = 0,'Cancel button must be removed');
   Check(VisibleChild(Window,'TDarkButton','正面') = 0,'Standalone preview controls must be removed');
-  if DialogAction = 9 then
+  if DialogAction = 10 then
   begin
     Check(VisibleChild(Window,'TGlassesPreview','') <> 0,'Preview without a frame');
     PostMessage(Window,WM_CLOSE,0,0);
@@ -638,6 +767,12 @@ begin
   Check(VisibleChild(Window,'TGlassesPageList','') = 0,'Sidebar list must be removed');
   Toolbar := VisibleChild(Window,'TToolbarButtons','');
   Check(Toolbar <> 0,'Group icon toolbar');
+  if DialogAction = 9 then
+  begin
+    CheckPreviewPicking(Window,Toolbar);
+    PostMessage(Window,WM_CLOSE,0,0);
+    Exit;
+  end;
   Group := ggBridge;
   if DialogAction = 3 then Group := ggHinge;
   if DialogAction in [4,5] then Group := ggKind;
@@ -649,11 +784,15 @@ begin
   Check(VisibleChild(Window,'TDarkEdit','') = 0,'Page must not contain direct numeric entry');
   if DialogAction >= 4 then
   begin
-    ChoiceCount := 2;
-    if DialogAction >= 6 then ChoiceCount := 3;
+    FirstOption := DepthOriginNames[gdoHinge];
+    if DialogAction >= 6 then FirstOption := TempleDepthNames[tdmNormal];
     OriginBox := VisibleChild(Window,'TDarkComboBox','');
-    while (OriginBox <> 0) and (SendMessage(OriginBox,CB_GETCOUNT,0,0) <> ChoiceCount) do
+    while OriginBox <> 0 do
+    begin
+      if (SendMessage(OriginBox,CB_GETLBTEXT,0,LPARAM(@ChoiceText)) >= 0) and
+        (string(ChoiceText) = FirstOption) then Break;
       OriginBox := FindWindowEx(GetParent(OriginBox),OriginBox,'TDarkComboBox',nil);
+    end;
     Check(OriginBox <> 0,'Depth selector');
     case DialogAction of
       4: begin ExpectedChoice := Ord(gdoHinge); NewChoice := Ord(gdoEar) end;
@@ -689,27 +828,37 @@ begin
     Track := gtFold;
     NewValue := 90;
   end;
-  MinTick := Round(Tracks[Track].Minimum/Tracks[Track].Step);
-  MaxTick := Round(Tracks[Track].Maximum/Tracks[Track].Step);
-  Slider := VisibleChild(Window,'TDarkHorizontalTrackBar','');
-  Check(Slider <> 0,'Shared trackbar');
-  ParentPage := GetParent(Slider);
-  while (Slider <> 0) and
-    ((SendMessage(Slider,TBM_GETRANGEMIN,0,0) <> MinTick) or
-     (SendMessage(Slider,TBM_GETRANGEMAX,0,0) <> MaxTick)) do
-    Slider := FindWindowEx(ParentPage,Slider,'TDarkHorizontalTrackBar',nil);
+  Slider := TrackbarFor(Window,Track);
   Check(Slider <> 0,'Trackbar for the requested setting');
+  ParentPage := GetParent(Slider);
+  if DialogAction = 2 then
+  begin
+    PreviewBeforeEdit := PreviewHash(Window);
+    SendMessage(Slider,TBM_SETPOS,1,240);
+    SendMessage(ParentPage,WM_HSCROLL,SB_THUMBPOSITION,Slider);
+  end;
   SendMessage(Slider,TBM_SETPOS,1,Round(NewValue/Tracks[Track].Step));
   SendMessage(ParentPage,WM_HSCROLL,SB_THUMBPOSITION,Slider);
 
-  if (DialogAction <> 2) and (SnapshotPath <> '') then
+  if DialogAction = 2 then
+  begin
+    LiveEditPending := True;
+    LiveDeadline := GetTickCount64+1800;
+    Exit;
+  end;
+
+  if SnapshotPath <> '' then
   begin
     RedrawWindow(Window,nil,0,RDW_INVALIDATE or RDW_ALLCHILDREN or RDW_UPDATENOW);
     if DialogAction = 1 then CaptureWindow(Window,SnapshotPath)
     else CaptureWindow(Window,TPath.Combine(ExtractFilePath(SnapshotPath),'HingePage.png'));
   end;
   if DialogAction = 1 then
-    PostMessage(VisibleChild(Window,'TDarkButton','閉じる'),WM_KEYDOWN,VK_RETURN,0)
+  begin
+    CloseButton := VisibleChild(Window,'TDarkButton','閉じる');
+    SendMessage(CloseButton,WM_LBUTTONDOWN,MK_LBUTTON,MakeLParam(8,8));
+    SendMessage(CloseButton,WM_LBUTTONUP,0,MakeLParam(8,8));
+  end
   else
     PostMessage(Window,WM_CLOSE,0,0);
 end;
@@ -718,13 +867,33 @@ function FindDialog(Window: HWND; TimerID: LPARAM): BOOL; stdcall;
 begin
   Result := True;
   if not IsWindowVisible(Window) or (WindowText(Window) <> '眼鏡の設定') then Exit;
-  KillTimer(0,UINT_PTR(TimerID));
   try
-    OperateDialog(Window);
-    UIActionDone := True;
+    if LiveEditPending then
+    begin
+      if UIError <> '' then raise Exception.Create(UIError);
+      if PreviewHash(Window) = PreviewBeforeEdit then
+      begin
+        Check(GetTickCount64 < LiveDeadline,'Editing the trackbar never changed the preview pixels');
+        Exit(False);
+      end;
+      Check(SettingsText[Tracks[gtBridgeWidth].Name] = '34.5','Draft was saved before closing');
+      RedrawWindow(Window,nil,0,RDW_INVALIDATE or RDW_ALLCHILDREN or RDW_UPDATENOW);
+      CaptureWindow(Window,TPath.Combine(ExtractFilePath(SnapshotPath),'LivePreview.png'));
+      LiveEditPending := False;
+      PostMessage(Window,WM_CLOSE,0,0);
+    end
+    else
+      OperateDialog(Window);
+    if not LiveEditPending then
+    begin
+      KillTimer(0,UINT_PTR(TimerID));
+      UIActionDone := True;
+    end;
   except
     on E: Exception do
     begin
+      KillTimer(0,UINT_PTR(TimerID));
+      LiveEditPending := False;
       UIError := E.Message+' (address '+IntToHex(NativeUInt(ExceptAddr),12)+'; EXE '+IntToHex(NativeUInt(HInstance),12)+')';
       PostMessage(Window,WM_CLOSE,0,0);
     end;
@@ -743,7 +912,7 @@ var
   Track: TGlassesTrack;
   Material: TGlassesMaterial;
   Timer: UINT_PTR;
-  Action, CallsAfterClose: Integer;
+  Action, Before: Integer;
   Value: UTF8String;
 begin
   Button := FindItem('眼鏡の設定…');
@@ -754,6 +923,7 @@ begin
   Output.SY := 0.65;
   Output.SZ := 0.65;
   Output.Y := -16;
+  PFILTER_ITEM_TRACK(FindItem(Tracks[gtLensHeight].Name))^.Value := 42;
   SettingsText := TDictionary<string,UTF8String>.Create;
   try
     SettingsText.Add(KindName,UTF8String(KindNames[gkFullRim]));
@@ -765,26 +935,26 @@ begin
     SettingsText[Tracks[gtLensHeight].Name] := '26,46,直線移動,0';
     for Material := Low(TGlassesMaterial) to High(TGlassesMaterial) do
       SettingsText.Add(Materials[Material].Name,UTF8String(IntToHex(Materials[Material].Color,6)));
-    for Action := 1 to 9 do
+    for Action := 1 to 10 do
     begin
       DialogAction := Action;
       Inc(HostInfo.Frame);
       Obj.OriginFrame := HostInfo.Frame;
       CameraMode := Ord(Action = 7);
-      if Action = 1 then
-      begin
-        HostEdit.SetCursorLayerFrame := nil;
-        DrawFrame;
-        DrawFrame;
-        Check(FramebufferCalls = 1,'Only one read allowed for the same preview frame');
-      end
-      else
-        HostEdit.SetCursorLayerFrame := MockSetCursor;
-      if Action = 9 then Framebuffer := nil;
+      if Action = 9 then Output.RY := 0;
+      Before := BackgroundReads;
+      Scene.Flag := SCENE_FLAG_REFERENCE_FRAME;
+      DrawFrame;
+      Scene.Flag := 0;
+      Check(BackgroundReads = Before,'A reference frame was captured');
+      if Action = 10 then Framebuffer := nil;
+      DrawFrame;
+      if Action < 10 then
+        Check((BackgroundReads = Before+1) and (RenderedReads = BackgroundReads),'Missing background or drawn frame');
       if Action = 6 then SettingsText[DepthOriginName] := UTF8String(DepthOriginNames[gdoHinge]);
       UIActionDone := False;
       UIError := '';
-      Timer := SetTimer(0,0,120,@UITick);
+      Timer := SetTimer(0,0,180,@UITick);
       Check(Timer <> 0,'Dialog timer');
       try
         Button^.Callback2(@HostEdit,@Obj,'眼鏡@SYNC_Glasses',Button^.Name);
@@ -797,13 +967,6 @@ begin
       else Check(Value = '23.2','Window close did not save the width');
       Check(Writes = 1+Ord(Action >= 2)+Ord(Action >= 3)+Ord(Action >= 4)+
         Ord(Action >= 6)+Ord(Action >= 7),'Unexpected writes to the host');
-      CallsAfterClose := FramebufferCalls;
-      Check(CallsAfterClose = Action,'The AUF2 editor must use only the matching current frame');
-      if Action < 9 then
-      begin
-        DrawFrame;
-        Check(FramebufferCalls = CallsAfterClose,'Closing the editor must not reread the same frame');
-      end;
       if Action in [4,5] then
         Check(SettingsText[DepthOriginName] = UTF8String(DepthOriginNames[gdoEar]),
           'Depth origin selection was not written to the host');
@@ -816,7 +979,8 @@ begin
     SettingsText.Free;
     Framebuffer := nil;
   end;
-  Writeln('AUF2 editor: cached and requested D3D11 backgrounds, camera reference, no-background fallback, close-to-save.');
+  Writeln('Single AUF2 editor: paired background and frame, live slider pixels, animated settings preserved, close-to-save.');
+  Writeln('Preview selection: bridge and lens pages, selection arrow, empty click, pan and wheel zoom.');
 end;
 
 procedure CheckPlugin(const Filename: string; TestUI: Boolean);
@@ -827,7 +991,7 @@ var
   GetTable: TGetTable;
   Uninitialize: TUninitialize;
   V: PVertex;
-  OriginItem, TempleDepthItem: PFILTER_ITEM_SELECT;
+  KindItem, OriginItem, TempleDepthItem: PFILTER_ITEM_SELECT;
   Count, J, Translucent: Integer;
   HingeMesh, EarMesh: string;
   Camera: Boolean;
@@ -863,6 +1027,13 @@ begin
       Output.SZ := 1;
       Output.Alpha := 1;
       Output.RY := -33;
+      KindItem := FindItem(KindName);
+      Check((KindItem^.Value = Ord(gkFullRim)) and
+        (string(KindItem^.List[0].Name) = string(KindNames[gkFullRim])) and
+        (KindItem^.List[0].Value = Ord(gkFullRim)) and
+        (string(KindItem^.List[1].Name) = string(KindNames[gkRound])) and
+        (KindItem^.List[1].Value = Ord(gkRound)) and (KindItem^.List[2].Name = nil),
+        'AviUtl2 kind selector');
       OriginItem := FindItem(DepthOriginName);
       Check(OriginItem^.Value = Ord(gdoHinge),'AUF2 default origin must be the hinge');
       DrawFrame;
@@ -883,6 +1054,16 @@ begin
       Check(THashSHA2.GetHashString(Captured) = HingeMesh,'Hinge origin did not restore the mesh');
       Writeln('Standard three-quarter hinge mesh SHA256: ',HingeMesh);
       Writeln('Standard three-quarter ear mesh SHA256: ',EarMesh);
+      KindItem^.Value := Ord(gkRound);
+      DrawFrame;
+      Check(Captured.Size = Count*SizeOf(TVertexColorNorm),'Round frames lost geometry');
+      Captured.Position := 0;
+      Check(THashSHA2.GetHashString(Captured) <> HingeMesh,'Kind selector did not rebuild the frame');
+      KindItem^.Value := Ord(gkFullRim);
+      DrawFrame;
+      Captured.Position := 0;
+      Check(THashSHA2.GetHashString(Captured) = HingeMesh,'Switching back did not restore the full rim');
+      Writeln('AUF2: both kind choices, round rendering, and switching back.');
 
       Check(Initialize(2011700) = 1,'2.1.17 version gate');
       for Camera := False to True do
@@ -941,7 +1122,9 @@ begin
     if ParamCount > 1 then SnapshotPath := ExpandFileName(ParamStr(2));
     CheckHingeOrigin;
     CheckTempleDepth;
-    CheckModels;
+    CheckRoundLens;
+    CheckModels(gkFullRim);
+    CheckModels(gkRound);
     CheckPlugin(ExpandFileName(ParamStr(1)),ParamCount > 1);
   except
     on E: Exception do

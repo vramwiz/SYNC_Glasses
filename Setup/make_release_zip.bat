@@ -1,7 +1,8 @@
 @echo off
 setlocal
 
-rem Package the existing SYNC_WeatherFX Release AUF2 and update its catalog hash.
+rem Copyright (c) 2026 VRAMの魔術師
+rem SPDX-License-Identifier: GPL-3.0-only
+rem Package the SYNC_Glasses AUF2, notices and corresponding source locally.
 "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%~dp0make_release_zip.ps1" %*
-set "packageExitCode=%errorlevel%"
-exit /b %packageExitCode%
+exit /b %errorlevel%

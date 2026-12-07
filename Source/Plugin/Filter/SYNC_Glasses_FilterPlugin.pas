@@ -18,7 +18,8 @@ procedure ReleaseGlassesEditor;
 implementation
 
 uses System.SysUtils, System.SyncObjs, Winapi.Windows, PluginFilterTable,
-  Glasses_Renderer, Glasses_Parameters, Glasses_EditorHost;
+  Glasses_Renderer, Glasses_Parameters, Glasses_EditorHost, Glasses_Settings,
+  Glasses_ReferenceFrame;
 
 type
   TGlassesSession = class
@@ -56,10 +57,21 @@ begin
 end;
 
 procedure TGlassesSession.Draw(Video: PFILTER_PROC_VIDEO);
+var
+  Settings: TGlassesSettings;
+  Scene: TGlassesPreviewScene;
+  Capture: Boolean;
 begin
   FLock.Acquire;
   try
-    FRenderer.Draw(Video,ReadGlassesFrame,CameraAPIAvailable);
+    Settings := ReadGlassesFrame;
+    Capture := Assigned(EditorHost) and
+      EditorHost.CaptureBackground(Video,Settings,CameraAPIAvailable,Scene);
+    try
+      FRenderer.Draw(Video,Settings,CameraAPIAvailable);
+    finally
+      if Capture then EditorHost.CaptureRendered(Video,Scene);
+    end;
   finally
     FLock.Release;
   end;
@@ -91,12 +103,6 @@ begin
   if (Video = nil) or (Video^.Object_ = nil) or (Video^.UserData = nil) then Exit;
   try
     TGlassesSession(Video^.UserData).Draw(Video);
-    if Assigned(EditorHost) then
-      try
-        EditorHost.CaptureDrawnFrame(Video);
-      except
-        on E: Exception do OutputDebugString(PWideChar('SYNC_Glasses capture: '+E.Message));
-      end;
   except
     on E: Exception do OutputDebugString(PWideChar('SYNC_Glasses render: '+E.Message));
   end;
@@ -118,7 +124,7 @@ begin
   Result := GetPluginTable;
   if TableRegistered then Exit;
   SetupPluginTable(FILTER_FLAG_VIDEO or FILTER_FLAG_INPUT or FILTER_FLAG_USERDATA,
-    '眼鏡','SYNC','眼鏡 / SYNC_Glasses v0.1.7',GlassesProcVideo,nil);
+    '眼鏡','SYNC','眼鏡 / SYNC_Glasses v0.1.12',GlassesProcVideo,nil);
   RegisterGlassesParameters(EditGlasses);
   Result^.Func_Create := GlassesCreate;
   Result^.Func_Destroy := GlassesDestroy;
