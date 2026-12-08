@@ -11,8 +11,11 @@ uses AviUtl2FilterTypes;
 const
   GLASSES_REQUIRED_VERSION = 2011600;
 
+// ホストのバージョンに応じてカメラAPIの使用可否を記録し、編集画面の管理を初期化する。
 procedure InitializeGlassesPlugin(Version: Cardinal);
+// プラグインが所有する登録表を返す。呼び出し側は解放しない。
 function GetGlassesFilterTable: PFILTER_PLUGIN_TABLE;
+// 編集画面とプレビューの採取資源をプラグイン終了時に解放する。
 procedure ReleaseGlassesEditor;
 
 implementation
@@ -20,6 +23,11 @@ implementation
 uses System.SysUtils, System.SyncObjs, Winapi.Windows, PluginFilterTable,
   Glasses_Renderer, Glasses_Parameters, Glasses_EditorHost, Glasses_Settings,
   Glasses_ReferenceFrame;
+
+const
+  // 同じ版を配布ZIPのファイル名とAviUtl2上のプラグイン情報に使う。
+  PluginVersion = '1.0.0';
+  PluginInformation = '眼鏡 / SYNC_Glasses v' + PluginVersion + ' / GPL-3.0-only';
 
 type
   TGlassesSession = class
@@ -124,7 +132,7 @@ begin
   Result := GetPluginTable;
   if TableRegistered then Exit;
   SetupPluginTable(FILTER_FLAG_VIDEO or FILTER_FLAG_INPUT or FILTER_FLAG_USERDATA,
-    '眼鏡','SYNC','眼鏡 / SYNC_Glasses v0.1.12',GlassesProcVideo,nil);
+    '眼鏡','SYNC',PluginInformation,GlassesProcVideo,nil);
   RegisterGlassesParameters(EditGlasses);
   Result^.Func_Create := GlassesCreate;
   Result^.Func_Destroy := GlassesDestroy;

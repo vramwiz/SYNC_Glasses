@@ -7,7 +7,9 @@
 interface
 
 type
-  TGlassesKind = (gkFullRim, gkRound);
+  TGlassesRim = (grFull, grHalf, grUnder, grRimless);
+  TGlassesLens = (glStandard, glRound, glFox, glTeardrop, glHexagon);
+  TLensOpacityMode = (lomUniform, lomGradient);
   TGlassesDepthOrigin = (gdoHinge, gdoEar);
   TTempleDepthMode = (tdmNormal, tdmHideBehind, tdmReflectBehind);
   TPadStyle = (psIndependent, psIntegrated, psNone);
@@ -17,7 +19,8 @@ type
     gtEndpieceLength, gtEndpieceThickness, gtJointCorrection, gtFold,
     gtTempleLength, gtTempleThickness, gtTempleSpread, gtTemplePitch,
     gtTipLength, gtTipThickness, gtTipBend, gtTipStart,
-    gtPadSize, gtPadY, gtPadZ, gtPadSpacing, gtTransparency);
+    gtPadSize, gtPadY, gtPadZ, gtPadSpacing, gtTransparency,
+    gtTransparencyTop, gtTransparencyBottom);
   TGlassesTrackSet = set of TGlassesTrack;
   TGlassesMaterial = (gmFrame, gmLens, gmTemple, gmTip, gmMetal, gmPad);
   TTrackDefinition = record
@@ -32,7 +35,9 @@ type
   TGlassesSettings = record
     Values: array[TGlassesTrack] of Double;      // モデル座標、角度（度）、または百分率。
     Colors: array[TGlassesMaterial] of Cardinal; // RRGGBBの部位別色。
-    Kind: TGlassesKind;
+    Rim: TGlassesRim;
+    Lens: TGlassesLens;
+    LensOpacity: TLensOpacityMode;
     DepthOrigin: TGlassesDepthOrigin;  // モデルのZ=0と回転時の支点。
     TempleDepth: TTempleDepthMode;     // Z=0より奥のテンプルとモダンの扱い。
     Pads: TPadStyle;                  // 鼻パッドの作り方と有無。
@@ -42,10 +47,15 @@ const
   GroupNames: array[TGlassesGroup] of PWideChar =
     ('眼鏡の種類','ブリッジ','レンズ・リム','ヨロイ・丁番','テンプル',
      'モダン','鼻パッド・クリングス','色');
-  KindNames: array[TGlassesKind] of PWideChar = ('通常のフルリム','丸眼鏡');
+  RimNames: array[TGlassesRim] of PWideChar = ('フルリム','ハーフリム','アンダーリム','リムレス');
+  LensNames: array[TGlassesLens] of PWideChar =
+    ('標準','丸型','フォックス','ティアドロップ','ヘキサゴン');
   DepthOriginNames: array[TGlassesDepthOrigin] of PWideChar = ('丁番（立ち絵向け）','耳（装着位置）');
   PadNames: array[TPadStyle] of PWideChar = ('独立型（クリングス付き）','フレーム一体型','なし');
-  KindName: PWideChar = '種類';
+  RimName: PWideChar = 'リム構造';
+  LensName: PWideChar = 'レンズ形状';
+  LensOpacityName: PWideChar = 'レンズ透明度方式';
+  LensOpacityNames: array[TLensOpacityMode] of PWideChar = ('均一','グラデーション');
   DepthOriginName: PWideChar = 'Z基準';
   TempleDepthName: PWideChar = '奥側の描画';
   TempleDepthNames: array[TTempleDepthMode] of PWideChar =
@@ -75,7 +85,9 @@ const
     (Name:'鼻パッド上下位置'; Group:ggPad; Initial:8; Minimum:-22; Maximum:38; Step:0.1),
     (Name:'鼻パッド奥行位置'; Group:ggPad; Initial:6; Minimum:1; Maximum:32; Step:0.1),
     (Name:'鼻パッド左右間隔'; Group:ggPad; Initial:18; Minimum:6; Maximum:92; Step:0.1),
-    (Name:'レンズ透明度'; Group:ggColor; Initial:96; Minimum:0; Maximum:100; Step:1)
+    (Name:'レンズ透明度'; Group:ggColor; Initial:96; Minimum:0; Maximum:100; Step:1),
+    (Name:'レンズ上端透明度'; Group:ggColor; Initial:28; Minimum:0; Maximum:100; Step:1),
+    (Name:'レンズ下端透明度'; Group:ggColor; Initial:90; Minimum:0; Maximum:100; Step:1)
   );
   Materials: array[TGlassesMaterial] of TMaterialDefinition = (
     (Name:'フレーム色'; Color:$342633), (Name:'レンズ色'; Color:$EFF7FA),
@@ -89,6 +101,8 @@ function DefaultGlassesSettings: TGlassesSettings;
 function GlassesSettingsEqual(const A, B: TGlassesSettings): Boolean;
 // 値が有限であることを確かめ、ホストと同じ範囲に制限する。
 function LimitTrack(Track: TGlassesTrack; Value: Double): Double;
+// 使用中の上下端の透明度（%）を返す。完全に透明な場合の戻り値はFalse。
+function GetLensTransparency(const Settings: TGlassesSettings; out Top, Bottom: Double): Boolean;
 
 implementation
 
@@ -109,8 +123,8 @@ end;
 
 function GlassesSettingsEqual(const A, B: TGlassesSettings): Boolean;
 begin
-  Result := (A.Kind = B.Kind) and (A.DepthOrigin = B.DepthOrigin) and
-    (A.TempleDepth = B.TempleDepth) and (A.Pads = B.Pads) and
+  Result := (A.Rim = B.Rim) and (A.Lens = B.Lens) and (A.DepthOrigin = B.DepthOrigin) and
+    (A.TempleDepth = B.TempleDepth) and (A.Pads = B.Pads) and (A.LensOpacity = B.LensOpacity) and
     CompareMem(@A.Values,@B.Values,SizeOf(A.Values)) and
     CompareMem(@A.Colors,@B.Colors,SizeOf(A.Colors));
 end;
@@ -119,6 +133,21 @@ function LimitTrack(Track: TGlassesTrack; Value: Double): Double;
 begin
   if IsNan(Value) or IsInfinite(Value) then Exit(Tracks[Track].Initial);
   Result := EnsureRange(Value, Tracks[Track].Minimum, Tracks[Track].Maximum);
+end;
+
+function GetLensTransparency(const Settings: TGlassesSettings; out Top, Bottom: Double): Boolean;
+begin
+  if Settings.LensOpacity = lomGradient then
+  begin
+    Top := Settings.Values[gtTransparencyTop];
+    Bottom := Settings.Values[gtTransparencyBottom];
+  end
+  else
+  begin
+    Top := Settings.Values[gtTransparency];
+    Bottom := Top;
+  end;
+  Result := (Top < 100) or (Bottom < 100);
 end;
 
 end.

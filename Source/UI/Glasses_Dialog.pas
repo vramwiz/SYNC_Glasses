@@ -25,9 +25,9 @@ type
     FPageControl: TPageControl;
     FPages: array[TGlassesGroup] of TScrollBox;
     FSliders: array[TGlassesTrack] of TDarkHorizontalTrackBar;
-    FTrackValues: array[TGlassesTrack] of TLabel;
+    FTrackCaptions, FTrackValues: array[TGlassesTrack] of TLabel;
     FSwatches: array[TGlassesMaterial] of TShape;
-    FKind, FPads, FDepthOrigin, FTempleDepth: TComboBox;
+    FRim, FLens, FPads, FDepthOrigin, FTempleDepth, FLensOpacity: TComboBox;
     FPreview: TGlassesPreview;
     function Px(Value: Integer): Integer;
     procedure DesignBounds(Control: TControl; X,Y,W,H: Integer);
@@ -40,6 +40,9 @@ type
     function CreateChoiceBox(Parent: TWinControl; Name: PWideChar; Y: Integer): TComboBox;
     procedure AddFooterText(Footer: TPanel; RightEdge, Y: Integer; const Text: string);
     procedure BuildControls;
+    procedure AddLensPresets(Parent: TWinControl; var Y: Integer);
+    procedure AddLensOpacityControls(Parent: TWinControl; var Y: Integer);
+    procedure UpdateLensOpacityControls;
     procedure AddTrackEditor(Track: TGlassesTrack; Y: Integer);
     procedure ShowTrackValue(Track: TGlassesTrack);
     procedure SelectGroup(Sender: TObject; ATag: Integer);
@@ -52,6 +55,8 @@ type
     procedure UpdatePadControls;
     procedure ChangeSlider(Sender: TObject);
     procedure ChangeColor(Sender: TObject);
+    procedure ApplyLensPreset(Sender: TObject);
+    procedure ChangeLensOpacity(Sender: TObject);
   protected
     procedure CreateParams(var Params: TCreateParams); override;
     procedure CreateWnd; override;
@@ -97,6 +102,15 @@ const
 
 type
   TToolbarIconKeyAccess = class(TToolbarIconItem);
+  TLensPreset = (lpClear, lpSmoke, lpAmber, lpGradientSmoke, lpGradientAmber);
+
+const
+  LensPresetNames: array[TLensPreset] of PWideChar =
+    ('クリア','スモーク','アンバー','スモーク（グラデ）','アンバー（グラデ）');
+  LensPresetModes: array[TLensPreset] of TLensOpacityMode =
+    (lomUniform,lomUniform,lomUniform,lomGradient,lomGradient);
+  LensPresetTracks: array[TLensOpacityMode] of TGlassesTrackSet =
+    ([gtTransparency],[gtTransparencyTop,gtTransparencyBottom]);
 
 function ColorToVcl(Color: Cardinal): TColor;
 begin
@@ -336,7 +350,8 @@ var
   Track: TGlassesTrack;
   Group: TGlassesGroup;
   Material: TGlassesMaterial;
-  Kind: TGlassesKind;
+  Rim: TGlassesRim;
+  Lens: TGlassesLens;
   DepthOrigin: TGlassesDepthOrigin;
   TempleDepth: TTempleDepthMode;
   Pads: TPadStyle;
@@ -413,10 +428,15 @@ begin
     case Group of
       ggKind:
         begin
-          FKind := CreateChoiceBox(FPages[Group],KindName,Y);
-          for Kind := Low(TGlassesKind) to High(TGlassesKind) do FKind.Items.Add(KindNames[Kind]);
-          FKind.ItemIndex := Ord(FSettings.Kind);
-          FKind.OnChange := SelectType;
+          FRim := CreateChoiceBox(FPages[Group],RimName,Y);
+          for Rim := Low(TGlassesRim) to High(TGlassesRim) do FRim.Items.Add(RimNames[Rim]);
+          FRim.ItemIndex := Ord(FSettings.Rim);
+          FRim.OnChange := SelectType;
+          Inc(Y,55);
+          FLens := CreateChoiceBox(FPages[Group],LensName,Y);
+          for Lens := Low(TGlassesLens) to High(TGlassesLens) do FLens.Items.Add(LensNames[Lens]);
+          FLens.ItemIndex := Ord(FSettings.Lens);
+          FLens.OnChange := SelectType;
           Inc(Y,55);
           FDepthOrigin := CreateChoiceBox(FPages[Group],DepthOriginName,Y);
           for DepthOrigin := Low(TGlassesDepthOrigin) to High(TGlassesDepthOrigin) do
@@ -443,9 +463,14 @@ begin
           FPads.OnChange := SelectType;
           Inc(Y,55);
         end;
+      ggColor:
+        begin
+          AddLensPresets(FPages[Group],Y);
+          AddLensOpacityControls(FPages[Group],Y);
+        end;
     end;
     for Track := Low(TGlassesTrack) to High(TGlassesTrack) do
-      if Tracks[Track].Group = Group then
+      if (Tracks[Track].Group = Group) and not (Track in [gtTransparency..gtTransparencyBottom]) then
       begin
         AddTrackEditor(Track,Y);
         Inc(Y,RowHeight);
@@ -501,6 +526,75 @@ begin
   UpdatePadControls;
 end;
 
+procedure TGlassesDialog.AddLensPresets(Parent: TWinControl; var Y: Integer);
+
+  procedure AddRow(First, Last: TLensPreset; RowTop: Integer);
+  const
+    Gap = 6;
+  var
+    Count, ButtonWidth: Integer;
+    Preset: TLensPreset;
+    Button: TDarkButton;
+  begin
+    Count := Ord(Last)-Ord(First)+1;
+    ButtonWidth := (FieldRight-FieldLeft-(Count-1)*Gap) div Count;
+    for Preset := First to Last do
+    begin
+      Button := TDarkButton.Create(Self);
+      Button.Parent := Parent;
+      Button.DpiContext := FDpiContext;
+      DesignBounds(Button,FieldLeft+(Ord(Preset)-Ord(First))*(ButtonWidth+Gap),RowTop,ButtonWidth,32);
+      Button.Caption := LensPresetNames[Preset];
+      Button.Tag := Ord(Preset);
+      Button.Enabled := FReadOnly*LensPresetTracks[LensPresetModes[Preset]] = [];
+      Button.OnClick := ApplyLensPreset;
+    end;
+  end;
+
+begin
+  CreateCaption(Parent,'レンズプリセット',FieldLeft,Y);
+  AddRow(lpClear,lpAmber,Y+20);
+  AddRow(lpGradientSmoke,lpGradientAmber,Y+58);
+  Inc(Y,98);
+  if FReadOnly*[gtTransparency..gtTransparencyBottom] <> [] then
+  begin
+    CreateCaption(Parent,'透明度に移動設定があります。',FieldLeft,Y-4).Font.Color := MutedText;
+    Inc(Y,21);
+  end;
+end;
+
+procedure TGlassesDialog.AddLensOpacityControls(Parent: TWinControl; var Y: Integer);
+var
+  Mode: TLensOpacityMode;
+begin
+  FLensOpacity := CreateChoiceBox(Parent,LensOpacityName,Y);
+  for Mode := Low(TLensOpacityMode) to High(TLensOpacityMode) do
+    FLensOpacity.Items.Add(LensOpacityNames[Mode]);
+  FLensOpacity.OnChange := ChangeLensOpacity;
+  Inc(Y,55);
+  // 均一と上端は同じ位置を使い、方式に対応するスライダーだけを表示する。
+  AddTrackEditor(gtTransparency,Y);
+  AddTrackEditor(gtTransparencyTop,Y);
+  AddTrackEditor(gtTransparencyBottom,Y+RowHeight);
+  Inc(Y,2*RowHeight);
+  UpdateLensOpacityControls;
+end;
+
+procedure TGlassesDialog.UpdateLensOpacityControls;
+var
+  Track: TGlassesTrack;
+  ShowTrack: Boolean;
+begin
+  FLensOpacity.ItemIndex := Ord(FSettings.LensOpacity);
+  for Track := gtTransparency to gtTransparencyBottom do
+  begin
+    ShowTrack := (Track = gtTransparency) = (FSettings.LensOpacity = lomUniform);
+    FTrackCaptions[Track].Visible := ShowTrack;
+    FSliders[Track].Visible := ShowTrack;
+    FTrackValues[Track].Visible := ShowTrack;
+  end;
+end;
+
 procedure TGlassesDialog.AddTrackEditor(Track: TGlassesTrack; Y: Integer);
 var
   ParentPage: TWinControl;
@@ -514,6 +608,7 @@ begin
   LabelControl.Caption := Tracks[Track].Name;
   LabelControl.Left := Px(FieldLeft);
   LabelControl.Top := Px(Y+1);
+  FTrackCaptions[Track] := LabelControl;
 
   Bar := TDarkHorizontalTrackBar.Create(Self);
   Bar.Parent := ParentPage;
@@ -604,9 +699,10 @@ end;
 
 procedure TGlassesDialog.SelectType(Sender: TObject);
 begin
-  if (FKind.ItemIndex < 0) or (FPads.ItemIndex < 0) or (FDepthOrigin.ItemIndex < 0) or
+  if (FRim.ItemIndex < 0) or (FLens.ItemIndex < 0) or (FPads.ItemIndex < 0) or (FDepthOrigin.ItemIndex < 0) or
     (FTempleDepth.ItemIndex < 0) then Exit;
-  FSettings.Kind := TGlassesKind(FKind.ItemIndex);
+  FSettings.Rim := TGlassesRim(FRim.ItemIndex);
+  FSettings.Lens := TGlassesLens(FLens.ItemIndex);
   FSettings.DepthOrigin := TGlassesDepthOrigin(FDepthOrigin.ItemIndex);
   FSettings.TempleDepth := TTempleDepthMode(FTempleDepth.ItemIndex);
   FSettings.Pads := TPadStyle(FPads.ItemIndex);
@@ -671,6 +767,66 @@ begin
     end;
     if Control is TWinControl then ApplyPickerTheme(TWinControl(Control));
   end;
+end;
+
+procedure TGlassesDialog.ApplyLensPreset(Sender: TObject);
+var
+  Preset: TLensPreset;
+  Mode: TLensOpacityMode;
+  LensColor: Cardinal;
+  TopTransparency, BottomTransparency: Double;
+
+  procedure SetTransparency(Track: TGlassesTrack; Transparency: Double);
+  begin
+    // トラックバーの変更通知より先に控えを更新し、プリセット全体で一度だけ描画を要求する。
+    FSettings.Values[Track] := Transparency;
+    FSliders[Track].Position := Round(Transparency/Tracks[Track].Step);
+    ShowTrackValue(Track);
+  end;
+
+begin
+  Preset := TLensPreset(TDarkButton(Sender).Tag);
+  Mode := LensPresetModes[Preset];
+  // プリセットが変更する値に移動設定がある場合は、色を含めて適用しない。
+  if FReadOnly*LensPresetTracks[Mode] <> [] then Exit;
+  BottomTransparency := Tracks[gtTransparencyBottom].Initial;
+  case Preset of
+    lpSmoke, lpGradientSmoke:
+      begin
+        LensColor := $262B34;
+        TopTransparency := 28;
+      end;
+    lpAmber, lpGradientAmber:
+      begin
+        LensColor := $B87532;
+        TopTransparency := 60;
+        BottomTransparency := 94;
+      end;
+  else
+    LensColor := Materials[gmLens].Color;
+    TopTransparency := Tracks[gtTransparency].Initial;
+  end;
+
+  FSettings.Colors[gmLens] := LensColor;
+  FSwatches[gmLens].Brush.Color := ColorToVcl(LensColor);
+  FSettings.LensOpacity := Mode;
+  if Mode = lomGradient then
+  begin
+    SetTransparency(gtTransparencyTop,TopTransparency);
+    SetTransparency(gtTransparencyBottom,BottomTransparency);
+  end
+  else
+    SetTransparency(gtTransparency,TopTransparency);
+  UpdateLensOpacityControls;
+  SettingsChanged;
+end;
+
+procedure TGlassesDialog.ChangeLensOpacity(Sender: TObject);
+begin
+  if FLensOpacity.ItemIndex < 0 then Exit;
+  FSettings.LensOpacity := TLensOpacityMode(FLensOpacity.ItemIndex);
+  UpdateLensOpacityControls;
+  SettingsChanged;
 end;
 
 procedure TGlassesDialog.ChangeColor(Sender: TObject);

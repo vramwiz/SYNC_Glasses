@@ -49,7 +49,7 @@ begin
   OpaqueCount := 0;
   AlphaCount := 0;
   for Part in FModel.Parts do
-    if Part.Vertices[0].A < 1 then Inc(AlphaCount,Length(Part.Vertices))
+    if Part.HasTransparency then Inc(AlphaCount,Length(Part.Vertices))
     else Inc(OpaqueCount,Length(Part.Vertices));
   SetLength(FOpaque,OpaqueCount);
   SetLength(FTransparent,AlphaCount);
@@ -58,7 +58,7 @@ begin
   for Part in FModel.Parts do
   begin
     Count := Length(Part.Vertices);
-    if Part.Vertices[0].A < 1 then
+    if Part.HasTransparency then
     begin
       Move(Part.Vertices[0],FTransparent[AlphaCount],Count*SizeOf(TVertexColorNorm));
       Inc(AlphaCount,Count);

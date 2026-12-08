@@ -11,10 +11,11 @@ uses AviUtl2FilterTypes, Glasses_Settings, Glasses_Mesh;
 type
   TGlassesSide = (gsLeft, gsRight);
   TGlassesPart = (gpBridge, gpLens, gpRim, gpEndpiece, gpHinge, gpTemple,
-    gpTip, gpPad, gpPadArm);
+    gpTip, gpPad, gpPadArm, gpLensMount);
   TGlassesMeshPart = record
     Kind: TGlassesPart;                // 描画順と専用画面の部位選択に使う。
     Side: TGlassesSide;                // 同じ部品の左右を識別する。
+    HasTransparency: Boolean;        // 一部でも半透明なら透明部品として合成する。
     Vertices: TArray<TVertexColorNorm>; // 法線付き三角形の頂点列。
   end;
   TGlassesModel = record
@@ -30,7 +31,10 @@ implementation
 uses System.Math;
 
 const
+  // 各部位の調整値を保ったまま、立ち絵に合わせる基準寸法を決める。
+  ModelScale = 3;
   ContourCount = 64;
+  ProfilePointCount = 8;
   NasalIndex = 36;
   OuterIndex = 60;
   BridgeSide: array[TGlassesSide] of Integer = (-1,1);
@@ -38,13 +42,29 @@ const
 
 type
   TLensContour = array[0..ContourCount-1] of TVec3;
+  TLensProfile = array[0..ProfilePointCount-1] of TVec3;
   TSweepPath = TArray<TCrossSection>;
   TSideLayout = record
     Contour: TLensContour;
-    RimCenter, PadMount, Hinge, Lateral: TVec3;
+    RimCenter, BridgeMount, OuterMount, PadMount, Hinge, Lateral, LensDown: TVec3;
     Endpiece, Temple, Tip: TSweepPath;
     HingeShift: Single;
   end;
+
+const
+  // 右レンズの輪郭を外側から下、鼻側、上の順にたどる。左は組み立て時に鏡像にする。
+  LensProfiles: array[glFox..glHexagon] of TLensProfile = (
+    // フォックスは目尻側の上端を高く尖らせる。
+    ((X:0.90; Y:-0.62; Z:0), (X:0.62; Y:0.12; Z:0), (X:0.13; Y:0.88; Z:0), (X:-0.55; Y:1.00; Z:0),
+     (X:-0.97; Y:0.63; Z:0), (X:-0.93; Y:-0.12; Z:0), (X:-0.45; Y:-0.42; Z:0), (X:1.00; Y:-1.00; Z:0)),
+    // ティアドロップは下側を鼻寄りへふくらませる。
+    ((X:1.00; Y:-0.40; Z:0), (X:0.72; Y:0.26; Z:0), (X:0.10; Y:0.95; Z:0), (X:-0.48; Y:1.00; Z:0),
+     (X:-0.88; Y:0.50; Z:0), (X:-1.00; Y:-0.37; Z:0), (X:-0.65; Y:-0.91; Z:0), (X:0.64; Y:-0.92; Z:0)),
+    // ヘキサゴンは上下の直線を中点で分け、六つの角を作る。
+    ((X:1.00; Y:0.00; Z:0), (X:0.52; Y:1.00; Z:0), (X:0.00; Y:1.00; Z:0), (X:-0.52; Y:1.00; Z:0),
+     (X:-1.00; Y:0.00; Z:0), (X:-0.52; Y:-1.00; Z:0), (X:0.00; Y:-1.00; Z:0), (X:0.52; Y:-1.00; Z:0)));
+  ProfileRoundMin: array[glFox..glHexagon] of Single = (0.12,0.32,0.05);
+  ProfileRoundMax: array[glFox..glHexagon] of Single = (0.30,0.49,0.17);
 
 procedure ShiftPath(var Path: TSweepPath; Amount: Single);
 var
@@ -108,12 +128,92 @@ begin
     Sign(S)*Power(Abs(S),Exponent)*Height/2,0);
 end;
 
+procedure BuildProfileContour(const Settings: TGlassesSettings; out Contour: TLensContour);
+const
+  SamplesPerCorner = ContourCount div ProfilePointCount;
+  CurveSamples = SamplesPerCorner div 2;
+var
+  Profile: TLensProfile;
+  Lens: glFox..glHexagon;
+  I, Corner, Sample: Integer;
+  BeforeCorner, AtCorner, AfterCorner, Entry, ExitPoint, P: TVec3;
+  Rounding, T, MinX, MinY, MaxX, MaxY, ScaleX, ScaleY: Single;
+
+  function Interpolate(const A, B: TVec3; Amount: Single): TVec3;
+  begin
+    Result := Add(A,Scale(Subtract(B,A),Amount));
+  end;
+
+begin
+  Lens := Settings.Lens;
+  Profile := LensProfiles[Lens];
+  Rounding := ProfileRoundMin[Lens]+
+    (ProfileRoundMax[Lens]-ProfileRoundMin[Lens])*Settings.Values[gtLensShape]/100;
+  MinX := MaxSingle;
+  MinY := MaxSingle;
+  MaxX := -MaxSingle;
+  MaxY := -MaxSingle;
+  for I := Low(Contour) to High(Contour) do
+  begin
+    // 曲線の中点を頂点の番号に合わせ、上下リムと接合部が同じ区間を参照できるようにする。
+    Corner := ((I+CurveSamples div 2) div SamplesPerCorner) mod Length(Profile);
+    Sample := (I+CurveSamples div 2) mod SamplesPerCorner;
+    AtCorner := Profile[Corner];
+    BeforeCorner := Profile[(Corner+High(Profile)) mod Length(Profile)];
+    AfterCorner := Profile[(Corner+1) mod Length(Profile)];
+    Entry := Interpolate(AtCorner,BeforeCorner,Rounding);
+    ExitPoint := Interpolate(AtCorner,AfterCorner,Rounding);
+    if Sample < CurveSamples then
+    begin
+      T := Sample/CurveSamples;
+      P := Interpolate(Interpolate(Entry,AtCorner,T),Interpolate(AtCorner,ExitPoint,T),T);
+    end
+    else
+      P := Interpolate(ExitPoint,Interpolate(AfterCorner,AtCorner,Rounding),
+        (Sample-CurveSamples)/(SamplesPerCorner-CurveSamples));
+    Contour[I] := P;
+    MinX := Min(MinX,P.X);
+    MinY := Min(MinY,P.Y);
+    MaxX := Max(MaxX,P.X);
+    MaxY := Max(MaxY,P.Y);
+  end;
+  // 丸めた後の外寸を使い、レンズ幅と高さが設定値どおりになるようにする。
+  ScaleX := Settings.Values[gtLensWidth]/(MaxX-MinX);
+  ScaleY := Settings.Values[gtLensHeight]/(MaxY-MinY);
+  for I := Low(Contour) to High(Contour) do
+    Contour[I] := Vec(Contour[I].X*ScaleX,Contour[I].Y*ScaleY,0);
+end;
+
+procedure BuildLensContour(const Settings: TGlassesSettings; out Contour: TLensContour);
+var
+  I: Integer;
+  LensHeight, Exponent: Double;
+begin
+  if Settings.Lens in [glFox..glHexagon] then
+  begin
+    BuildProfileContour(Settings,Contour);
+    Exit;
+  end;
+
+  LensHeight := Settings.Values[gtLensHeight];
+  if Settings.Lens = glRound then
+  begin
+    // 保存値を共有したまま、初期値では真円になる高さと丸みを使う。
+    LensHeight := LensHeight+(Tracks[gtLensWidth].Initial-Tracks[gtLensHeight].Initial);
+    Exponent := 1+(Settings.Values[gtLensShape]-Tracks[gtLensShape].Initial)*0.004;
+  end
+  else
+    Exponent := 0.46+0.54*Settings.Values[gtLensShape]/100;
+  for I := Low(Contour) to High(Contour) do
+    Contour[I] := ContourPoint(2*Pi*I/ContourCount,Settings.Values[gtLensWidth],LensHeight,Exponent);
+end;
+
 procedure BuildSide(const Settings: TGlassesSettings; Side: TGlassesSide;
   FrontZ, Yaw, Pitch, EndDepth: Double; out Layout: TSideLayout);
 var
-  Sign, I: Integer;
-  P, Nasal, Outer, Pivot: TVec3;
-  LensHeight, Exponent, TiltS, TiltC, EndRadius, EndLength: Double;
+  Sign, I, PadIndex: Integer;
+  P, Nasal, Pivot: TVec3;
+  TiltS, TiltC, EndRadius, EndLength: Double;
 
   function Place(const Local: TVec3): TVec3;
   var
@@ -127,34 +227,31 @@ var
 begin
   Layout := Default(TSideLayout);
   Sign := BridgeSide[Side];
-  LensHeight := Settings.Values[gtLensHeight];
-  if Settings.Kind = gkRound then
-  begin
-    // 保存値を共有したまま、初期値では真円になる高さと丸みを使う。
-    LensHeight := LensHeight+(Tracks[gtLensWidth].Initial-Tracks[gtLensHeight].Initial);
-    Exponent := 1+(Settings.Values[gtLensShape]-Tracks[gtLensShape].Initial)*0.004;
-  end
-  else
-    Exponent := 0.46+0.54*Settings.Values[gtLensShape]/100;
+  BuildLensContour(Settings,Layout.Contour);
   SinCos(DegToRad(Settings.Values[gtRimAngle]),TiltS,TiltC);
-  for I := 0 to High(Layout.Contour) do
-    Layout.Contour[I] := ContourPoint(2*Pi*I/ContourCount,
-      Settings.Values[gtLensWidth],LensHeight,Exponent);
+  Layout.LensDown := Vec(-Sign*TiltS,TiltC,0);
+  PadIndex := NasalIndex-8;
+  // クリングスの付け根を上側リム、または縁なしの留め具へ移す。
+  case Settings.Rim of
+    grHalf: PadIndex := NasalIndex-2;
+    grRimless: PadIndex := NasalIndex;
+  end;
   Nasal := Layout.Contour[NasalIndex];
   Pivot := Vec(Sign*Settings.Values[gtBridgeWidth]/2,0,FrontZ);
   Layout.RimCenter := Place(Vec(0,0,0));
   for I := 0 to High(Layout.Contour) do
     Layout.Contour[I] := Place(Layout.Contour[I]);
-  Outer := Layout.Contour[OuterIndex];
-  Layout.PadMount := Layout.Contour[NasalIndex-8];
+  Layout.BridgeMount := Layout.Contour[NasalIndex];
+  Layout.OuterMount := Layout.Contour[OuterIndex];
+  Layout.PadMount := Layout.Contour[PadIndex];
 
   // 接合点はリムに追従し、それ以降はリムの回転を持たない水平の座標系を使う。
   EndLength := Settings.Values[gtEndpieceLength];
   EndRadius := Settings.Values[gtEndpieceThickness]*0.5;
-  P := Add(Outer,Vec(Sign*EndLength*0.42,0,EndDepth*0.24));
-  Layout.Hinge := Add(Outer,Vec(Sign*EndLength*0.63,0,EndDepth));
+  P := Add(Layout.OuterMount,Vec(Sign*EndLength*0.42,0,EndDepth*0.24));
+  Layout.Hinge := Add(Layout.OuterMount,Vec(Sign*EndLength*0.63,0,EndDepth));
   Layout.Endpiece := [
-    Section(Outer,EndRadius,EndRadius*0.84),
+    Section(Layout.OuterMount,EndRadius,EndRadius*0.84),
     Section(P,EndRadius,EndRadius*0.82),
     Section(Layout.Hinge,EndRadius*0.82,EndRadius*0.68)];
   BuildArm(Settings,Yaw,Pitch,Sign,Layout);
@@ -222,6 +319,48 @@ begin
   ShiftPath(Right.Tip,Clearance);
 end;
 
+procedure MakeRim(var Builder: TGlassesMeshBuilder; const Contour: TLensContour;
+  Rim: TGlassesRim; Radius: Single);
+var
+  Path: array[0..ContourCount-1] of TCrossSection;
+  StartIndex, Count, I: Integer;
+begin
+  StartIndex := 0;
+  Count := ContourCount;
+  // 輪郭の順序は外側、下、鼻側、上。下側リムは左右の接合点まで回り込む。
+  case Rim of
+    grHalf:
+      begin
+        StartIndex := ContourCount div 2;
+        Count := ContourCount div 2+1;
+      end;
+    grUnder:
+      begin
+        StartIndex := OuterIndex;
+        Count := ContourCount-OuterIndex+NasalIndex+1;
+      end;
+  end;
+  for I := 0 to Count-1 do
+    Path[I] := Section(Contour[(StartIndex+I) mod ContourCount],Radius*0.86,Radius);
+  Builder.Sweep(Slice(Path,Count),DepthAxis,Rim = grFull);
+end;
+
+procedure MakeLensMount(var Builder: TGlassesMeshBuilder; const Contact, LensCenter: TVec3;
+  RimRadius, LensThickness: Single);
+var
+  Inset: TVec3;
+  Radius, Depth: Single;
+begin
+  // レンズの縁から内側へ金具を伸ばし、表裏を通る留め具で固定する。
+  Radius := EnsureRange(RimRadius*0.6,0.6,1.8);
+  Inset := Add(Contact,Scale(Subtract(LensCenter,Contact),0.09));
+  Depth := LensThickness*1.3+Radius*0.4;
+  Builder.Sweep([Section(Contact,Radius,Radius*0.78),
+    Section(Inset,Radius,Radius*0.78)],DepthAxis,False);
+  Builder.Sweep([Section(Add(Inset,Vec(0,0,-Depth)),Radius,Radius),
+    Section(Add(Inset,Vec(0,0,Depth)),Radius,Radius)],Vec(0,1,0),False);
+end;
+
 procedure MakeLens(var Builder: TGlassesMeshBuilder; const Layout: TSideLayout;
   Thickness: Single);
 const
@@ -266,18 +405,49 @@ begin
   end;
 end;
 
+procedure ApplyLensGradient(var Vertices: TArray<TVertexColorNorm>; const Layout: TSideLayout;
+  TopOpacity, BottomOpacity: Double);
+var
+  I: Integer;
+  P: TVec3;
+  Height, Top, Bottom, Fraction, Opacity: Single;
+begin
+  Top := MaxSingle;
+  Bottom := -MaxSingle;
+  // 画像内のYではなく、傾いたレンズに沿った軸で実際の縁の上下端を求める。
+  for P in Layout.Contour do
+  begin
+    Height := Dot(P,Layout.LensDown);
+    Top := Min(Top,Height);
+    Bottom := Max(Bottom,Height);
+  end;
+  for I := 0 to High(Vertices) do
+    with Vertices[I] do
+    begin
+      Height := Dot(Vec(X,Y,Z),Layout.LensDown);
+      Fraction := EnsureRange((Height-Top)/(Bottom-Top),0.0,1.0);
+      Opacity := TopOpacity+(BottomOpacity-TopOpacity)*Fraction;
+      // DrawPolyとプレビュー合成の両方へ、乗算済みの頂点色を渡す。
+      R := R*Opacity;
+      G := G*Opacity;
+      B := B*Opacity;
+      A := Opacity;
+    end;
+end;
+
 function BuildGlasses(const Settings: TGlassesSettings): TGlassesModel;
 var
   Builder: TGlassesMeshBuilder;
   Layouts: array[TGlassesSide] of TSideLayout;
   Side: TGlassesSide;
   Layout: ^TSideLayout;
-  RimPath: array[0..ContourCount-1] of TCrossSection;
   Fold, OpenYaw, Yaw, Pitch, OpenPitch, FrontZ, EndDepth: Double;
-  RimRadius, BridgeRadius, HingeRadius, PadSize, PadDepth: Single;
+  LensTopTransparency, LensBottomTransparency: Double;
+  RenderLens: Boolean;
+  RimRadius, LensThickness, BridgeRadius, HingeRadius, PadSize, PadDepth: Single;
   AnchorX, AnchorY: Single;
   PadCenter, ArmBend, Mount, HingeEnd: TVec3;
-  I, S: Integer;
+  S: Integer;
 
   procedure Start(Material: TGlassesMaterial);
   begin
@@ -287,11 +457,13 @@ var
 
   procedure Finish(Part: TGlassesPart; PartSide: TGlassesSide);
   var
-    Index: Integer;
+    Index, VertexIndex: Integer;
     Vertices: TArray<TVertexColorNorm>;
     V: TVertexColorNorm;
   begin
     Vertices := Builder.Finish;
+    if (Part = gpLens) and (LensTopTransparency <> LensBottomTransparency) then
+      ApplyLensGradient(Vertices,Layouts[PartSide],1-LensTopTransparency/100,1-LensBottomTransparency/100);
     // 描画の切り替えで選択アンカーの寸法が変わらないよう元の頂点を使う。
     for V in Vertices do
     begin
@@ -301,10 +473,20 @@ var
     if (Part in [gpTemple,gpTip]) and (Settings.TempleDepth <> tdmNormal) then
       Vertices := ClipAtDepthOrigin(Vertices,Settings.TempleDepth = tdmReflectBehind);
     if Length(Vertices) = 0 then Exit;
+    // 組み立てとZ=0での処理を終えた後、描画とプレビューへ渡す座標を拡大する。
+    for VertexIndex := 0 to High(Vertices) do
+      with Vertices[VertexIndex] do
+      begin
+        X := X*ModelScale;
+        Y := Y*ModelScale;
+        Z := Z*ModelScale;
+      end;
     Index := Length(Result.Parts);
     SetLength(Result.Parts,Index+1);
     Result.Parts[Index].Kind := Part;
     Result.Parts[Index].Side := PartSide;
+    Result.Parts[Index].HasTransparency := (Part = gpLens) and
+      ((LensTopTransparency > 0) or (LensBottomTransparency > 0));
     Result.Parts[Index].Vertices := Vertices;
   end;
 
@@ -326,6 +508,8 @@ begin
     FrontZ := FrontZ-Settings.Values[gtTempleLength]*Cos(OpenYaw)*Cos(OpenPitch);
   BridgeRadius := Settings.Values[gtBridgeThickness]*0.5;
   RimRadius := Settings.Values[gtRimThickness]*0.5;
+  LensThickness := RimRadius*0.41;
+  RenderLens := GetLensTransparency(Settings,LensTopTransparency,LensBottomTransparency);
   HingeRadius := Settings.Values[gtEndpieceThickness]*0.40;
   PadSize := Settings.Values[gtPadSize];
   PadDepth := Settings.Values[gtPadZ];
@@ -335,8 +519,8 @@ begin
   if Fold > 0 then SeparateFoldedArms(Layouts[gsLeft],Layouts[gsRight]);
 
   Start(gmFrame);
-  Builder.Sweep([Section(Layouts[gsLeft].Contour[NasalIndex],BridgeRadius,BridgeRadius*0.78),
-    Section(Layouts[gsRight].Contour[NasalIndex],BridgeRadius,BridgeRadius*0.78)],DepthAxis,False);
+  Builder.Sweep([Section(Layouts[gsLeft].BridgeMount,BridgeRadius,BridgeRadius*0.78),
+    Section(Layouts[gsRight].BridgeMount,BridgeRadius,BridgeRadius*0.78)],DepthAxis,False);
   Finish(gpBridge,gsLeft);
 
   for Side := Low(TGlassesSide) to High(TGlassesSide) do
@@ -344,17 +528,25 @@ begin
     Layout := @Layouts[Side];
     S := BridgeSide[Side];
 
-    Start(gmFrame);
-    for I := 0 to High(RimPath) do
-      RimPath[I] := Section(Layout^.Contour[I],RimRadius*0.86,RimRadius);
-    Builder.Sweep(RimPath,DepthAxis,True);
-    Finish(gpRim,Side);
+    if Settings.Rim = grRimless then
+    begin
+      Start(gmMetal);
+      MakeLensMount(Builder,Layout^.BridgeMount,Layout^.RimCenter,RimRadius,LensThickness);
+      MakeLensMount(Builder,Layout^.OuterMount,Layout^.RimCenter,RimRadius,LensThickness);
+      Finish(gpLensMount,Side);
+    end
+    else
+    begin
+      Start(gmFrame);
+      MakeRim(Builder,Layout^.Contour,Settings.Rim,RimRadius);
+      Finish(gpRim,Side);
+    end;
 
-    if Settings.Values[gtTransparency] < 100 then
+    if RenderLens then
     begin
       Start(gmLens);
-      Builder.Alpha := 1-Settings.Values[gtTransparency]/100;
-      MakeLens(Builder,Layout^,RimRadius*0.41);
+      if LensTopTransparency = LensBottomTransparency then Builder.Alpha := 1-LensTopTransparency/100;
+      MakeLens(Builder,Layout^,LensThickness);
       Finish(gpLens,Side);
     end;
 
@@ -402,8 +594,8 @@ begin
       Vec(S*PadSize*0.10,PadSize*0.52,PadSize*0.06),Vec(0,0,PadSize*0.14));
     Finish(gpPad,Side);
   end;
-  Result.AnchorWidth := Ceil(2*AnchorX+2);
-  Result.AnchorHeight := Ceil(2*AnchorY+2);
+  Result.AnchorWidth := Ceil(2*AnchorX*ModelScale+2);
+  Result.AnchorHeight := Ceil(2*AnchorY*ModelScale+2);
 end;
 
 end.

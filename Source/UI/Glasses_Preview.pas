@@ -48,7 +48,7 @@ type
     // 採取画像を借用し、画面が使う画像と選択用の投影頂点を更新する。
     procedure SetScene(const Scene: TGlassesPreviewScene; const Settings: TGlassesSettings;
       RenderDraft: Boolean);
-    // ツールバーで他のページに移ったとき、以前の部位の矢印を消す。
+    // ツールバーで他のページに移ったとき、以前の部位の選択表示を消す。
     procedure UpdateGroup(Group: TGlassesGroup);
     // 左クリックで確定した設定ページを親画面へ通知する。
     property OnGroupSelected: TGlassesGroupEvent read FOnGroupSelected write FOnGroupSelected;
@@ -67,9 +67,9 @@ const
   PreviewText = TColor($00A9A39D);
   MinZoom = 0.25;
   MaxZoom = 12.0;
-  ArrowColor = TColor($00F2D77C);
+  SelectionColor = TColor($00F2D77C);
   PartGroups: array[TGlassesPart] of TGlassesGroup =
-    (ggBridge,ggLens,ggLens,ggHinge,ggHinge,ggTemple,ggTip,ggPad,ggPad);
+    (ggBridge,ggLens,ggLens,ggHinge,ggHinge,ggTemple,ggTip,ggPad,ggPad,ggLens);
 
 {$POINTERMATH ON}
 
@@ -209,22 +209,68 @@ begin
   end;
 end;
 
-function ToClientBounds(const Bounds, ImageBounds: TRectF; Scale: Double): TRectF;
+function CreatePartRegion(const Vertices: TArray<TVertexColorNorm>;
+  const ImageBounds: TRectF; Scale: Double): HRGN;
+var
+  Corners: TArray<TPoint>;
+  Counts: TArray<Integer>;
+  I, Offset: Integer;
+  A, B, C: TPoint;
+
+  function ToClient(const V: TVertexColorNorm): TPoint;
+  begin
+    Result := Point(Round(ImageBounds.Left+V.X*Scale),Round(ImageBounds.Top+V.Y*Scale));
+  end;
+
 begin
-  Result := TRectF.Create(ImageBounds.Left+Bounds.Left*Scale,ImageBounds.Top+Bounds.Top*Scale,
-    ImageBounds.Left+Bounds.Right*Scale,ImageBounds.Top+Bounds.Bottom*Scale);
+  SetLength(Counts,Length(Vertices) div 3);
+  if Length(Counts) = 0 then Exit(0);
+  SetLength(Corners,Length(Vertices));
+  for I := 0 to High(Counts) do
+  begin
+    Offset := I*3;
+    A := ToClient(Vertices[Offset]);
+    B := ToClient(Vertices[Offset+1]);
+    C := ToClient(Vertices[Offset+2]);
+    Corners[Offset] := A;
+    // 投影された三角形を同じ向きにそろえ、重なる面を一つの領域にまとめる。
+    if Int64(B.X-A.X)*(C.Y-A.Y) < Int64(B.Y-A.Y)*(C.X-A.X) then
+    begin
+      Corners[Offset+1] := C;
+      Corners[Offset+2] := B;
+    end
+    else
+    begin
+      Corners[Offset+1] := B;
+      Corners[Offset+2] := C;
+    end;
+    Counts[I] := 3;
+  end;
+  Result := CreatePolyPolygonRgn(Corners[0],Counts[0],Length(Counts),WINDING);
 end;
 
 procedure TGlassesPreview.DrawSelection(const ImageBounds: TRectF);
-const
-  Directions: array[0..3] of TPoint = ((X:-1;Y:0),(X:1;Y:0),(X:0;Y:-1),(X:0;Y:1));
 var
-  Scale, Distance, BestDistance: Double;
-  VisibleArea, Selected, Outline: TRectF;
-  Center, Tip, Tail, Wing1, Wing2, HeadBase: TPointF;
-  Tips: array[0..3] of TPointF;
-  Best: array[0..3] of TPoint;
-  I, Gap, Margin, DX, DY: Integer;
+  Shape, Outside: HRGN;
+  DC: HDC;
+  Scale: Double;
+  I, Margin, SavedDC: Integer;
+  Bounds, Selection: TRectF;
+  Clip, RegionBox: TRect;
+
+  procedure DrawBorder(Color: TColor; Width: Integer);
+  var
+    Brush: HBRUSH;
+  begin
+    Brush := CreateSolidBrush(ColorToRGB(Color));
+    if Brush = 0 then Exit;
+    try
+      FrameRgn(DC,Outside,Brush,Width,Width);
+    finally
+      DeleteObject(Brush);
+    end;
+  end;
+
 begin
   if not FPicked then Exit;
   I := 0;
@@ -232,52 +278,38 @@ begin
     ((FGeometry.Parts[I].Kind <> FPickedPart) or (FGeometry.Parts[I].Side <> FPickedSide)) do Inc(I);
   if I = Length(FGeometry.Parts) then Exit;
   Scale := ImageBounds.Width/FImage.Width;
-  Gap := Px(7);
-  Margin := Px(4);
-  VisibleArea := TRectF.Create(Margin,Margin,ClientWidth-Margin,ClientHeight-Margin);
-  Selected := TRectF.Intersect(ToClientBounds(FGeometry.PartBounds[I],ImageBounds,Scale),VisibleArea);
-  if Selected.IsEmpty then Exit;
-  Center := Selected.CenterPoint;
-  Outline := ToClientBounds(FGeometry.Bounds,ImageBounds,Scale);
-  Tips[0] := PointF(Outline.Left-Gap,Center.Y);
-  Tips[1] := PointF(Outline.Right+Gap,Center.Y);
-  Tips[2] := PointF(Center.X,Outline.Top-Gap);
-  Tips[3] := PointF(Center.X,Outline.Bottom+Gap);
-  BestDistance := MaxDouble;
-  // 眼鏡全体の外側で、選んだ部品に近く、画面に収まる位置を探す。
-  for I := Low(Directions) to High(Directions) do
-  begin
-    Tip := Tips[I];
-    DX := Directions[I].X;
-    DY := Directions[I].Y;
-    Tail := PointF(Tip.X+DX*Px(20),Tip.Y+DY*Px(20));
-    HeadBase := PointF(Tip.X+DX*Px(8),Tip.Y+DY*Px(8));
-    Wing1 := PointF(HeadBase.X+DY*Px(4),HeadBase.Y-DX*Px(4));
-    Wing2 := PointF(HeadBase.X-DY*Px(4),HeadBase.Y+DX*Px(4));
-    if not VisibleArea.Contains(Tip) or not VisibleArea.Contains(Tail) or
-      not VisibleArea.Contains(Wing1) or not VisibleArea.Contains(Wing2) then Continue;
-    Distance := Sqr(Tip.X-Center.X)+Sqr(Tip.Y-Center.Y);
-    if Distance >= BestDistance then Continue;
-    BestDistance := Distance;
-    Best[0] := Point(Round(Tip.X),Round(Tip.Y));
-    Best[1] := Point(Round(Tail.X),Round(Tail.Y));
-    Best[2] := Point(Round(Wing1.X),Round(Wing1.Y));
-    Best[3] := Point(Round(Wing2.X),Round(Wing2.Y));
-  end;
-  if BestDistance = MaxDouble then Exit;
+  Bounds := FGeometry.PartBounds[I];
+  Selection := TRectF.Create(ImageBounds.Left+Bounds.Left*Scale,ImageBounds.Top+Bounds.Top*Scale,
+    ImageBounds.Left+Bounds.Right*Scale,ImageBounds.Top+Bounds.Bottom*Scale);
+  Clip := Rect(Max(0,Round(ImageBounds.Left)),Max(0,Round(ImageBounds.Top)),
+    Min(ClientWidth,Round(ImageBounds.Right)),Min(ClientHeight,Round(ImageBounds.Bottom)));
+  if TRectF.Intersect(Selection,TRectF.Create(Clip.Left,Clip.Top,Clip.Right,Clip.Bottom)).IsEmpty then Exit;
 
-  with FBuffer.Canvas do
-  begin
-    Pen.Color := PreviewBackground;
-    Pen.Width := Px(4);
-    Polyline([Best[1],Best[0]]);
-    Pen.Color := ArrowColor;
-    Pen.Width := Px(2);
-    Polyline([Best[1],Best[0]]);
-    Pen.Color := PreviewBackground;
-    Pen.Width := Px(1);
-    Brush.Color := ArrowColor;
-    Polygon([Best[0],Best[2],Best[3]]);
+  Shape := CreatePartRegion(FGeometry.Parts[I].Vertices,ImageBounds,Scale);
+  if Shape = 0 then Exit;
+  Margin := Px(5);
+  Outside := CreateRectRgn(Clip.Left-Margin,Clip.Top-Margin,Clip.Right+Margin,Clip.Bottom+Margin);
+  try
+    if Outside = 0 then Exit;
+    // 縮小で輪郭が1ピクセル未満に潰れても、部品の位置は示す。
+    if GetRgnBox(Shape,RegionBox) = NULLREGION then
+      SetRectRgn(Shape,Round(Selection.CenterPoint.X),Round(Selection.CenterPoint.Y),
+        Round(Selection.CenterPoint.X)+1,Round(Selection.CenterPoint.Y)+1);
+    // 部品を除いた領域の内周を描くと、部品の画素を残したまま外側だけを強調できる。
+    if CombineRgn(Outside,Outside,Shape,RGN_DIFF) = ERROR then Exit;
+    DC := FBuffer.Canvas.Handle;
+    SavedDC := SaveDC(DC);
+    if SavedDC = 0 then Exit;
+    try
+      IntersectClipRect(DC,Clip.Left,Clip.Top,Clip.Right,Clip.Bottom);
+      DrawBorder(PreviewBackground,Px(4));
+      DrawBorder(SelectionColor,Px(2));
+    finally
+      RestoreDC(DC,SavedDC);
+    end;
+  finally
+    if Outside <> 0 then DeleteObject(Outside);
+    DeleteObject(Shape);
   end;
 end;
 

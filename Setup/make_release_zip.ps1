@@ -8,6 +8,12 @@
 $ErrorActionPreference = 'Stop'
 $packageName = 'SYNC_Glasses'
 $projectDir = Split-Path -Parent $PSScriptRoot
+$registrationPath = Join-Path $projectDir 'Source\Plugin\Filter\SYNC_Glasses_FilterPlugin.pas'
+$registration = Get-Content -LiteralPath $registrationPath -Raw -Encoding UTF8
+$versionMatch = [regex]::Match($registration,"(?m)^\s*PluginVersion\s*=\s*'(\d+\.\d+\.\d+)';")
+if (-not $versionMatch.Success) { throw 'PluginVersion が見つかりません。' }
+$releaseTag = 'v' + $versionMatch.Groups[1].Value
+
 if (-not $ReleaseDirectory) {
     $ReleaseDirectory = Join-Path $env:ProgramData ("aviutl2\Plugin\" + $packageName)
 }
@@ -18,11 +24,18 @@ if (-not (Test-Path -LiteralPath $pluginPath -PathType Leaf)) {
     throw "Plugin not found: $pluginPath"
 }
 
+# 登録表のUTF-16文字列で版を照合し、インストール先に残った旧版の混入を防ぐ。
+$pluginText = [Text.Encoding]::Unicode.GetString([IO.File]::ReadAllBytes($pluginPath))
+if (-not $pluginText.Contains("$packageName $releaseTag / GPL-3.0-only")) {
+    throw "配布する本体の版を $releaseTag と確認できませんでした。"
+}
+
 $files = [ordered]@{
     $pluginName = $pluginPath
 }
 foreach ($name in @('README.md','LICENSE','COMPONENT_NOTICES.md',
-        'SYNC_Glasses.dpr','SYNC_Glasses.dproj','SYNC_Glasses.res')) {
+        'SYNC_Glasses.dpr','SYNC_Glasses.dproj','SYNC_Glasses.res',
+        'Setup/README.md','Setup/make_release_zip.bat','Setup/make_release_zip.ps1')) {
     $files[$name] = Join-Path $projectDir $name
 }
 $sourceDir = Join-Path $projectDir 'Source'
@@ -37,7 +50,7 @@ foreach ($file in $files.Values) {
 }
 
 Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
-$zipPath = Join-Path $PSScriptRoot "$packageName.zip"
+$zipPath = Join-Path $PSScriptRoot ("{0}_{1}.zip" -f $packageName,$releaseTag)
 $tempZip = Join-Path $PSScriptRoot ('.release-' + [guid]::NewGuid().ToString('N') + '.tmp')
 try {
     $zip = [IO.Compression.ZipFile]::Open($tempZip,[IO.Compression.ZipArchiveMode]::Create)

@@ -17,7 +17,7 @@ type
   public
     Parts: TArray<TGlassesMeshPart>; // XYは採取画像のピクセル、Zは手前が小さい。
     PartBounds: TArray<TRectF>;     // Partsと同じ添字の画像内の外接枠。
-    Bounds: TRectF;                 // 全部品を囲む画像内の外接枠。
+
     // 採取画像と設定を借用し、現在の投影頂点を作り直す。
     procedure Prepare(const Scene: TGlassesPreviewScene; const Settings: TGlassesSettings);
     // Backgroundの画素をコピーして合成する。元のフレームは次の編集にも使う。
@@ -128,6 +128,7 @@ procedure TGlassesPreviewGeometry.Prepare(const Scene: TGlassesPreviewScene; con
 var
   Projection: TProjection;
   GeometrySettings: TGlassesSettings;
+  TopTransparency, BottomTransparency: Double;
   PartIndex, I: Integer;
   Part: ^TGlassesMeshPart;
   PartBox: TRectF;
@@ -156,12 +157,15 @@ begin
   end;
 
   GeometrySettings := Settings;
-  FRenderLens := GeometrySettings.Values[gtTransparency] < 100;
+  FRenderLens := GetLensTransparency(GeometrySettings,TopTransparency,BottomTransparency);
   // 完全に透明なレンズも、リムの内側から設定を選べる形だけは保持する。
-  if not FRenderLens then GeometrySettings.Values[gtTransparency] := Tracks[gtTransparency].Initial;
+  if not FRenderLens then
+  begin
+    GeometrySettings.LensOpacity := lomUniform;
+    GeometrySettings.Values[gtTransparency] := Tracks[gtTransparency].Initial;
+  end;
   Parts := BuildGlasses(GeometrySettings).Parts;
   SetLength(PartBounds,Length(Parts));
-  Bounds := EmptyBounds;
   for PartIndex := 0 to High(Parts) do
   begin
     Part := @Parts[PartIndex];
@@ -172,8 +176,6 @@ begin
       IncludePoint(PartBox,Part^.Vertices[I].X,Part^.Vertices[I].Y);
     end;
     PartBounds[PartIndex] := PartBox;
-    IncludePoint(Bounds,PartBox.Left,PartBox.Top);
-    IncludePoint(Bounds,PartBox.Right,PartBox.Bottom);
   end;
 end;
 

@@ -14,7 +14,7 @@ type
     ReadOnly: TGlassesTrackSet;                   // 移動設定など、専用画面から保存しない項目。
     TrackText: array[TGlassesTrack] of UTF8String; // 差分の照合と失敗時の復元に使うホスト表記。
     ColorText: array[TGlassesMaterial] of UTF8String;
-    KindText, PadText, DepthOriginText, TempleDepthText: UTF8String;
+    RimText, LensText, LensOpacityText, PadText, DepthOriginText, TempleDepthText: UTF8String;
   end;
 
 // DLLが所有する項目および設定ボタンを、ホストに公開する表へ登録する。
@@ -39,12 +39,25 @@ type
     Before, After: UTF8String;
   end;
 
+const
+  LegacyKindName: PWideChar = '種類';
+  LegacyRoundName: PWideChar = '丸眼鏡';
+  LegacyRoundValue = 1;
+  LensFromLegacy = Ord(High(TGlassesLens))+1;
+  LensFromLegacyName: PWideChar = '自動（標準・旧設定）';
+  LegacyKindChoices: array[0..2] of TFILTER_ITEM_SELECT_ITEM = (
+    (Name:'通常のフルリム'; Value:0), (Name:'丸眼鏡'; Value:LegacyRoundValue), (Name:nil; Value:0));
+
 var
   GroupItems, GroupEnds: array[TGlassesGroup] of TFILTER_ITEM_GROUP;
   TrackItems: array[TGlassesTrack] of TFILTER_ITEM_TRACK;
   ColorItems: array[TGlassesMaterial] of TFILTER_ITEM_COLOR;
-  KindItem, PadItem, DepthOriginItem, TempleDepthItem: TFILTER_ITEM_SELECT;
-  KindChoices: array[0..Ord(High(TGlassesKind))+1] of TFILTER_ITEM_SELECT_ITEM;
+  RimItem, LensItem, LegacyKindItem, PadItem, DepthOriginItem, TempleDepthItem: TFILTER_ITEM_SELECT;
+  LensOpacityItem: TFILTER_ITEM_SELECT;
+  LegacyKindHide: TFILTER_ITEM_HIDE_RULE;
+  RimChoices: array[0..Ord(High(TGlassesRim))+1] of TFILTER_ITEM_SELECT_ITEM;
+  LensChoices: array[0..LensFromLegacy+1] of TFILTER_ITEM_SELECT_ITEM;
+  LensOpacityChoices: array[0..Ord(High(TLensOpacityMode))+1] of TFILTER_ITEM_SELECT_ITEM;
   DepthOriginChoices: array[0..Ord(High(TGlassesDepthOrigin))+1] of TFILTER_ITEM_SELECT_ITEM;
   TempleDepthChoices: array[0..Ord(High(TTempleDepthMode))+1] of TFILTER_ITEM_SELECT_ITEM;
   PadChoices: array[0..Ord(High(TPadStyle))+1] of TFILTER_ITEM_SELECT_ITEM;
@@ -60,8 +73,14 @@ begin
     Result.Values[Track] := LimitTrack(Track,TrackItems[Track].Value);
   for Material := Low(TGlassesMaterial) to High(TGlassesMaterial) do
     with ColorItems[Material] do Result.Colors[Material] := Cardinal(R) shl 16 or Cardinal(G) shl 8 or B;
-  if InRange(KindItem.Value,Ord(Low(TGlassesKind)),Ord(High(TGlassesKind))) then
-    Result.Kind := TGlassesKind(KindItem.Value);
+  if InRange(RimItem.Value,Ord(Low(TGlassesRim)),Ord(High(TGlassesRim))) then
+    Result.Rim := TGlassesRim(RimItem.Value);
+  if InRange(LensItem.Value,Ord(Low(TGlassesLens)),Ord(High(TGlassesLens))) then
+    Result.Lens := TGlassesLens(LensItem.Value)
+  else if LegacyKindItem.Value = LegacyRoundValue then
+    Result.Lens := glRound;
+  if InRange(LensOpacityItem.Value,Ord(Low(TLensOpacityMode)),Ord(High(TLensOpacityMode))) then
+    Result.LensOpacity := TLensOpacityMode(LensOpacityItem.Value);
   if InRange(DepthOriginItem.Value,Ord(Low(TGlassesDepthOrigin)),Ord(High(TGlassesDepthOrigin))) then
     Result.DepthOrigin := TGlassesDepthOrigin(DepthOriginItem.Value);
   if InRange(TempleDepthItem.Value,Ord(Low(TTempleDepthMode)),Ord(High(TTempleDepthMode))) then
@@ -103,7 +122,9 @@ function ReadGlassesEditValues(Edit: PEDIT_SECTION; Obj: OBJECT_HANDLE;
 var
   Track: TGlassesTrack;
   Material: TGlassesMaterial;
-  Kind: TGlassesKind;
+  Rim: TGlassesRim;
+  Lens: TGlassesLens;
+  LensOpacity: TLensOpacityMode;
   DepthOrigin: TGlassesDepthOrigin;
   TempleDepth: TTempleDepthMode;
   Pads: TPadStyle;
@@ -113,9 +134,23 @@ var
 begin
   Result := Default(TGlassesEditValues);
   Result.Settings := DefaultGlassesSettings;
-  Result.KindText := ReadItem(Edit,Obj,Effect,KindName);
-  for Kind := Low(TGlassesKind) to High(TGlassesKind) do
-    if Result.KindText = UTF8String(KindNames[Kind]) then Result.Settings.Kind := Kind;
+  Result.RimText := ReadItem(Edit,Obj,Effect,RimName,RimNames[grFull]);
+  for Rim := Low(TGlassesRim) to High(TGlassesRim) do
+    if Result.RimText = UTF8String(RimNames[Rim]) then Result.Settings.Rim := Rim;
+  Result.LensText := ReadItem(Edit,Obj,Effect,LensName,LensFromLegacyName);
+  // 旧プロジェクトでは「種類」だけが保存されている。明示的なレンズ形状を優先する。
+  if Result.LensText = UTF8String(LensFromLegacyName) then
+  begin
+    if ReadItem(Edit,Obj,Effect,LegacyKindName,LegacyKindChoices[0].Name) =
+      UTF8String(LegacyRoundName) then Result.Settings.Lens := glRound;
+  end
+  else
+    for Lens := Low(TGlassesLens) to High(TGlassesLens) do
+      if Result.LensText = UTF8String(LensNames[Lens]) then Result.Settings.Lens := Lens;
+  Result.LensOpacityText := ReadItem(Edit,Obj,Effect,LensOpacityName,LensOpacityNames[lomUniform]);
+  for LensOpacity := Low(TLensOpacityMode) to High(TLensOpacityMode) do
+    if Result.LensOpacityText = UTF8String(LensOpacityNames[LensOpacity]) then
+      Result.Settings.LensOpacity := LensOpacity;
   Result.DepthOriginText := ReadItem(Edit,Obj,Effect,DepthOriginName,DepthOriginNames[gdoHinge]);
   for DepthOrigin := Low(TGlassesDepthOrigin) to High(TGlassesDepthOrigin) do
     if Result.DepthOriginText = UTF8String(DepthOriginNames[DepthOrigin]) then
@@ -129,7 +164,11 @@ begin
     if Result.PadText = UTF8String(PadNames[Pads]) then Result.Settings.Pads := Pads;
   for Track := Low(TGlassesTrack) to High(TGlassesTrack) do
   begin
-    Result.TrackText[Track] := ReadItem(Edit,Obj,Effect,Tracks[Track].Name);
+    if Track in [gtTransparencyTop,gtTransparencyBottom] then
+      Result.TrackText[Track] := ReadItem(Edit,Obj,Effect,Tracks[Track].Name,
+        PWideChar(FloatToStr(Tracks[Track].Initial,TFormatSettings.Invariant)))
+    else
+      Result.TrackText[Track] := ReadItem(Edit,Obj,Effect,Tracks[Track].Name);
     NumberText := UTF8ToString(Result.TrackText[Track]);
     Comma := Pos(',',NumberText);
     if Comma > 0 then
@@ -152,7 +191,7 @@ end;
 procedure WriteGlassesEditValues(Edit: PEDIT_SECTION; Obj: OBJECT_HANDLE;
   Effect: PWideChar; const Original: TGlassesEditValues; const Changed: TGlassesSettings);
 var
-  Changes: array[0..Ord(High(TGlassesTrack))+Ord(High(TGlassesMaterial))+5] of TItemText;
+  Changes: array[0..Ord(High(TGlassesTrack))+Ord(High(TGlassesMaterial))+7] of TItemText;
   Track: TGlassesTrack;
   Material: TGlassesMaterial;
   I, Applied, Count: Integer;
@@ -174,8 +213,12 @@ var
 
 begin
   Count := 0;
-  if Original.Settings.Kind <> Changed.Kind then
-    AddChange(KindName,Original.KindText,UTF8String(KindNames[Changed.Kind]));
+  if Original.Settings.Rim <> Changed.Rim then
+    AddChange(RimName,Original.RimText,UTF8String(RimNames[Changed.Rim]));
+  if Original.Settings.Lens <> Changed.Lens then
+    AddChange(LensName,Original.LensText,UTF8String(LensNames[Changed.Lens]));
+  if Original.Settings.LensOpacity <> Changed.LensOpacity then
+    AddChange(LensOpacityName,Original.LensOpacityText,UTF8String(LensOpacityNames[Changed.LensOpacity]));
   if Original.Settings.DepthOrigin <> Changed.DepthOrigin then
     AddChange(DepthOriginName,Original.DepthOriginText,UTF8String(DepthOriginNames[Changed.DepthOrigin]));
   if Original.Settings.TempleDepth <> Changed.TempleDepth then
@@ -221,16 +264,30 @@ var
   Track: TGlassesTrack;
   Group: TGlassesGroup;
   Material: TGlassesMaterial;
-  Kind: TGlassesKind;
+  Rim: TGlassesRim;
+  Lens: TGlassesLens;
+  LensOpacity: TLensOpacityMode;
   DepthOrigin: TGlassesDepthOrigin;
   TempleDepth: TTempleDepthMode;
   Pads: TPadStyle;
   Color: Cardinal;
 begin
-  for Kind := Low(TGlassesKind) to High(TGlassesKind) do
+  for Rim := Low(TGlassesRim) to High(TGlassesRim) do
   begin
-    KindChoices[Ord(Kind)].Name := KindNames[Kind];
-    KindChoices[Ord(Kind)].Value := Ord(Kind);
+    RimChoices[Ord(Rim)].Name := RimNames[Rim];
+    RimChoices[Ord(Rim)].Value := Ord(Rim);
+  end;
+  LensChoices[0].Name := LensFromLegacyName;
+  LensChoices[0].Value := LensFromLegacy;
+  for Lens := Low(TGlassesLens) to High(TGlassesLens) do
+  begin
+    LensChoices[Ord(Lens)+1].Name := LensNames[Lens];
+    LensChoices[Ord(Lens)+1].Value := Ord(Lens);
+  end;
+  for LensOpacity := Low(TLensOpacityMode) to High(TLensOpacityMode) do
+  begin
+    LensOpacityChoices[Ord(LensOpacity)].Name := LensOpacityNames[LensOpacity];
+    LensOpacityChoices[Ord(LensOpacity)].Value := Ord(LensOpacity);
   end;
   for DepthOrigin := Low(TGlassesDepthOrigin) to High(TGlassesDepthOrigin) do
   begin
@@ -254,10 +311,16 @@ begin
     AddGroup(GroupItems[Group],GroupNames[Group],Ord(Group = ggKind));
     if Group = ggKind then
     begin
-      AddSelect(KindItem,KindName,Ord(gkFullRim),@KindChoices[0]);
+      AddSelect(LegacyKindItem,LegacyKindName,0,@LegacyKindChoices[0]);
+      AddAlwaysHideRule(LegacyKindHide,LegacyKindName);
+      AddSelect(RimItem,RimName,Ord(grFull),@RimChoices[0]);
+      // 初期値を旧項目の読込専用にし、旧丸眼鏡から標準へ切り替えた場合も区別する。
+      AddSelect(LensItem,LensName,LensFromLegacy,@LensChoices[0]);
       AddSelect(DepthOriginItem,DepthOriginName,Ord(gdoHinge),@DepthOriginChoices[0]);
     end;
     if Group = ggPad then AddSelect(PadItem,PadName,Ord(psIndependent),@PadChoices[0]);
+    if Group = ggColor then
+      AddSelect(LensOpacityItem,LensOpacityName,Ord(lomUniform),@LensOpacityChoices[0]);
     for Track := Low(TGlassesTrack) to High(TGlassesTrack) do
       if Tracks[Track].Group = Group then
         with Tracks[Track] do AddTrack(TrackItems[Track],Name,Initial,Minimum,Maximum,Step);
