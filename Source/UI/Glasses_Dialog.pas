@@ -428,6 +428,8 @@ begin
     case Group of
       ggKind:
         begin
+          AddTrackEditor(gtBodyScale,Y);
+          Inc(Y,RowHeight);
           FRim := CreateChoiceBox(FPages[Group],RimName,Y);
           for Rim := Low(TGlassesRim) to High(TGlassesRim) do FRim.Items.Add(RimNames[Rim]);
           FRim.ItemIndex := Ord(FSettings.Rim);
@@ -470,7 +472,7 @@ begin
         end;
     end;
     for Track := Low(TGlassesTrack) to High(TGlassesTrack) do
-      if (Tracks[Track].Group = Group) and not (Track in [gtTransparency..gtTransparencyBottom]) then
+      if (Tracks[Track].Group = Group) and not (Track in [gtTransparency..gtTransparencyBottom,gtBodyScale]) then
       begin
         AddTrackEditor(Track,Y);
         Inc(Y,RowHeight);
@@ -639,6 +641,8 @@ end;
 procedure TGlassesDialog.ShowTrackValue(Track: TGlassesTrack);
 begin
   FTrackValues[Track].Caption := FloatToStr(FSettings.Values[Track],TFormatSettings.Invariant);
+  if Track = gtBodyScale then
+    FTrackValues[Track].Caption := FTrackValues[Track].Caption+'%';
   if FSliders[Track].Enabled then
     FTrackValues[Track].Font.Color := clWhite
   else

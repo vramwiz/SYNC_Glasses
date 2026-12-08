@@ -20,7 +20,7 @@ type
     gtTempleLength, gtTempleThickness, gtTempleSpread, gtTemplePitch,
     gtTipLength, gtTipThickness, gtTipBend, gtTipStart,
     gtPadSize, gtPadY, gtPadZ, gtPadSpacing, gtTransparency,
-    gtTransparencyTop, gtTransparencyBottom);
+    gtTransparencyTop, gtTransparencyBottom, gtBodyScale);
   TGlassesTrackSet = set of TGlassesTrack;
   TGlassesMaterial = (gmFrame, gmLens, gmTemple, gmTip, gmMetal, gmPad);
   TTrackDefinition = record
@@ -87,7 +87,8 @@ const
     (Name:'鼻パッド左右間隔'; Group:ggPad; Initial:18; Minimum:6; Maximum:92; Step:0.1),
     (Name:'レンズ透明度'; Group:ggColor; Initial:96; Minimum:0; Maximum:100; Step:1),
     (Name:'レンズ上端透明度'; Group:ggColor; Initial:28; Minimum:0; Maximum:100; Step:1),
-    (Name:'レンズ下端透明度'; Group:ggColor; Initial:90; Minimum:0; Maximum:100; Step:1)
+    (Name:'レンズ下端透明度'; Group:ggColor; Initial:90; Minimum:0; Maximum:100; Step:1),
+    (Name:'本体表示倍率'; Group:ggKind; Initial:100; Minimum:1; Maximum:400; Step:0.1)
   );
   Materials: array[TGlassesMaterial] of TMaterialDefinition = (
     (Name:'フレーム色'; Color:$342633), (Name:'レンズ色'; Color:$EFF7FA),

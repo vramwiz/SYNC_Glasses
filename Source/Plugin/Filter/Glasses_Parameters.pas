@@ -164,7 +164,8 @@ begin
     if Result.PadText = UTF8String(PadNames[Pads]) then Result.Settings.Pads := Pads;
   for Track := Low(TGlassesTrack) to High(TGlassesTrack) do
   begin
-    if Track in [gtTransparencyTop,gtTransparencyBottom] then
+    // 旧プロジェクトに項目がないときは、登録時と同じ初期値を使う。
+    if Track in [gtTransparencyTop,gtTransparencyBottom,gtBodyScale] then
       Result.TrackText[Track] := ReadItem(Edit,Obj,Effect,Tracks[Track].Name,
         PWideChar(FloatToStr(Tracks[Track].Initial,TFormatSettings.Invariant)))
     else
@@ -306,6 +307,7 @@ begin
   end;
   AddButton(SettingsButton,'眼鏡の設定…',EditCallback);
   AddSelect(TempleDepthItem,TempleDepthName,Ord(tdmNormal),@TempleDepthChoices[0]);
+  with Tracks[gtBodyScale] do AddTrack(TrackItems[gtBodyScale],Name,Initial,Minimum,Maximum,Step);
   for Group := Low(TGlassesGroup) to High(TGlassesGroup) do
   begin
     AddGroup(GroupItems[Group],GroupNames[Group],Ord(Group = ggKind));
@@ -322,7 +324,7 @@ begin
     if Group = ggColor then
       AddSelect(LensOpacityItem,LensOpacityName,Ord(lomUniform),@LensOpacityChoices[0]);
     for Track := Low(TGlassesTrack) to High(TGlassesTrack) do
-      if Tracks[Track].Group = Group then
+      if (Track <> gtBodyScale) and (Tracks[Track].Group = Group) then
         with Tracks[Track] do AddTrack(TrackItems[Track],Name,Initial,Minimum,Maximum,Step);
     if Group = ggColor then
       for Material := Low(TGlassesMaterial) to High(TGlassesMaterial) do

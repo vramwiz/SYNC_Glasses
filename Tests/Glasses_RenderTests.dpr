@@ -172,11 +172,12 @@ begin
     Item^.Value := Item^.List[Choice].Value;
   end
   else if not SettingsText.ContainsKey(Name) and (string(Name) <> Tracks[gtTransparencyTop].Name) and
-    (string(Name) <> Tracks[gtTransparencyBottom].Name) then Exit(False);
+    (string(Name) <> Tracks[gtTransparencyBottom].Name) and (string(Name) <> Tracks[gtBodyScale].Name) then Exit(False);
   SettingsText.AddOrSetValue(Name,UTF8String(Value));
   Inc(Writes);
   if (string(Name) = Tracks[gtBridgeWidth].Name) or (string(Name) = Tracks[gtTransparency].Name) or
-    (string(Name) = Tracks[gtTransparencyTop].Name) or (string(Name) = Tracks[gtTransparencyBottom].Name) then
+    (string(Name) = Tracks[gtTransparencyTop].Name) or (string(Name) = Tracks[gtTransparencyBottom].Name) or
+    (string(Name) = Tracks[gtBodyScale].Name) then
     PFILTER_ITEM_TRACK(FindItem(Name))^.Value := StrToFloat(UTF8ToString(UTF8String(Value)),TFormatSettings.Invariant)
   else if string(Name) = Materials[gmLens].Name then
   begin
@@ -446,7 +447,7 @@ begin
   SendMessage(Preview,WM_LBUTTONDOWN,MK_LBUTTON,MakeLParam(Bridge.X,Bridge.Y));
   SendMessage(Preview,WM_MOUSEMOVE,MK_LBUTTON,MakeLParam(PanEnd.X,PanEnd.Y));
   SendMessage(Preview,WM_LBUTTONUP,0,MakeLParam(PanEnd.X,PanEnd.Y));
-  Check(VisibleChild(Window,'TDarkHorizontalTrackBar','') = 0,'Dragging unexpectedly switched pages');
+  Check(TrackbarFor(Window,gtBodyScale) <> 0,'Dragging unexpectedly switched pages');
   Check(PreviewHash(Window) <> Before,'Dragging did not pan the image');
 
   WheelPoint := PanEnd;
@@ -581,8 +582,12 @@ begin
   Check(VisibleChild(Window,'TDarkButton','閉じる') <> 0,'Dark close button');
   Check(VisibleChild(Window,'TButton','キャンセル') = 0,'Cancel button must be removed');
   Check(VisibleChild(Window,'TDarkButton','正面') = 0,'Standalone preview controls must be removed');
-  if DialogAction = 15 then
+  if DialogAction = 17 then
+  begin
     Check(VisibleChild(Window,'TGlassesPreview','') <> 0,'Preview without a frame');
+    PostMessage(Window,WM_CLOSE,0,0);
+    Exit;
+  end;
   Check(VisibleChild(Window,'TGlassesPageList','') = 0,'Sidebar list must be removed');
   Toolbar := VisibleChild(Window,'TToolbarButtons','');
   Check(Toolbar <> 0,'Group icon toolbar');
@@ -597,6 +602,7 @@ begin
   if DialogAction in [4,5] then Group := ggKind;
   if DialogAction >= 6 then Group := ggTemple;
   if DialogAction in [10..15] then Group := ggColor;
+  if DialogAction = 16 then Group := ggKind;
   Icon := VisibleChild(Toolbar,'TToolbarIconItem',GroupNames[Group]);
   Check(Icon <> 0,'Group toolbar icon');
   SendMessage(Icon,WM_LBUTTONDOWN,MK_LBUTTON,MakeLParam(10,10));
@@ -605,6 +611,21 @@ begin
   if Group = ggColor then
   begin
     OperateLensPreset(Window);
+    Exit;
+  end;
+  if DialogAction = 16 then
+  begin
+    Slider := TrackbarFor(Window,gtBodyScale);
+    Check((Slider <> 0) and (SendMessage(Slider,TBM_GETPOS,0,0) = 1000),'Missing body scale must default to 100%');
+    PreviewBeforeEdit := PreviewHash(Window);
+    SendMessage(Slider,TBM_SETPOS,1,1150);
+    SendMessage(GetParent(Slider),WM_HSCROLL,SB_THUMBPOSITION,Slider);
+    SetFocus(Slider);
+    SendMessage(Slider,WM_KEYDOWN,VK_RIGHT,1);
+    SendMessage(Slider,WM_KEYUP,VK_RIGHT,0);
+    Check(SendMessage(Slider,TBM_GETPOS,0,0) = 1151,'Body scale arrow key did not adjust by 0.1%');
+    LiveDeadline := GetTickCount64+1800;
+    LiveEditPending := True;
     Exit;
   end;
   if DialogAction >= 4 then
@@ -748,6 +769,8 @@ begin
         Check(not SettingsText.ContainsKey(LensOpacityName),'Gradient mode was saved before closing')
       else if DialogAction = 14 then
         Check(SettingsText[Materials[gmLens].Name] = PresetColors[13],'Gradient color was saved before closing')
+      else if DialogAction = 16 then
+        Check(not SettingsText.ContainsKey(Tracks[gtBodyScale].Name),'Body scale was saved before closing')
       else
       begin
         Check(SettingsText[Tracks[gtBridgeWidth].Name] = '34.5','Draft was saved before closing');
@@ -811,7 +834,7 @@ begin
     SettingsText[Tracks[gtLensHeight].Name] := '26,46,直線移動,0';
     for Material := Low(TGlassesMaterial) to High(TGlassesMaterial) do
       SettingsText.Add(Materials[Material].Name,UTF8String(IntToHex(Materials[Material].Color,6)));
-    for Action := 1 to 15 do
+    for Action := 1 to 17 do
     begin
       DialogAction := Action;
       Inc(HostInfo.Frame);
@@ -830,9 +853,9 @@ begin
       DrawFrame;
       Scene.Flag := 0;
       Check(BackgroundReads = Before,'A reference frame was captured');
-      if Action = 15 then Framebuffer := nil;
+      if Action = 17 then Framebuffer := nil;
       DrawFrame;
-      if Action < 15 then
+      if Action < 17 then
         Check((BackgroundReads = Before+1) and (RenderedReads = BackgroundReads),'Missing background or drawn frame');
       if Action = 6 then SettingsText[DepthOriginName] := UTF8String(DepthOriginNames[gdoHinge]);
       UIActionDone := False;
@@ -849,7 +872,8 @@ begin
       if Action = 1 then Check(Value = '34.5','Close button did not save the width')
       else Check(Value = '23.2','Window close did not save the width');
       Check(Writes = 1+Ord(Action >= 2)+Ord(Action >= 3)+3*Ord(Action >= 4)+
-        2*Ord(Action >= 5)+Ord(Action >= 6)+Ord(Action >= 7)+2*EnsureRange(Action-9,0,3)+4*Ord(Action >= 13)+3*Ord(Action >= 14),
+        2*Ord(Action >= 5)+Ord(Action >= 6)+Ord(Action >= 7)+2*EnsureRange(Action-9,0,3)+4*Ord(Action >= 13)+
+        3*Ord(Action >= 14)+Ord(Action >= 16),
         'Unexpected writes to the host');
       if Action = 4 then
       begin
@@ -864,6 +888,8 @@ begin
         Check(SettingsText[TempleDepthName] = UTF8String(TempleDepthNames[tdmReflectBehind]),
           'Temple depth selection was not written to the host');
       Check(SettingsText[Tracks[gtLensHeight].Name] = '26,46,直線移動,0','Modified an animated track');
+      if Action >= 16 then
+        Check(SettingsText[Tracks[gtBodyScale].Name] = '115.1','Fractional body scale was not saved');
       if Action in [10..14] then
         Check(SettingsText[Materials[gmLens].Name] = PresetColors[Action],'Lens preset color was not saved');
       if Action in [10..12] then
@@ -900,6 +926,7 @@ var
   Uninitialize: TUninitialize;
   V: PVertex;
   RimItem, LensItem, LegacyKindItem, OriginItem, TempleDepthItem: PFILTER_ITEM_SELECT;
+  BodyScaleItem: PFILTER_ITEM_TRACK;
   Rim: TGlassesRim;
   Lens: TGlassesLens;
   LensDefault: Integer;
@@ -926,6 +953,10 @@ begin
     Check((Table <> nil) and (string(Table^.Name) = '眼鏡') and (string(Table^.Label_) = 'SYNC') and
       (Table^.Flag = FILTER_FLAG_VIDEO or FILTER_FLAG_INPUT or FILTER_FLAG_USERDATA),'Object registration');
     Check(Table^.Items[1] = FindItem(TempleDepthName),'Temple depth needs to be a top-level host selector');
+    BodyScaleItem := FindItem(Tracks[gtBodyScale].Name);
+    Check((Table^.Items[2] = Pointer(BodyScaleItem)) and (BodyScaleItem^.Value = 100) and
+      (BodyScaleItem^.S = 1) and (BodyScaleItem^.E = 400) and (Abs(BodyScaleItem^.Step-0.1) < 1E-6),
+      'AviUtl2 body scale metadata');
     Video.Object_ := @Obj;
     Video.UserData := Table^.Func_Create(1);
     Check(Video.UserData <> nil,'Session create');
@@ -965,6 +996,12 @@ begin
       Captured.Position := 0;
       HingeMesh := THashSHA2.GetHashString(Captured);
       Count := Captured.Size div SizeOf(TVertexColorNorm);
+      BodyScaleItem^.Value := 100.1;
+      DrawFrame;
+      Captured.Position := 0;
+      Check((Captured.Size = Count*SizeOf(TVertexColorNorm)) and
+        (THashSHA2.GetHashString(Captured) <> HingeMesh),'Fractional body scale did not update the rendered mesh');
+      BodyScaleItem^.Value := 100;
       OriginItem^.Value := Ord(gdoEar);
       DrawFrame;
       Check(Captured.Size = Count*SizeOf(TVertexColorNorm),'Ear-origin mesh changed vertex count');

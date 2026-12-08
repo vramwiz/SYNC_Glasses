@@ -442,7 +442,7 @@ var
   Side: TGlassesSide;
   Layout: ^TSideLayout;
   Fold, OpenYaw, Yaw, Pitch, OpenPitch, FrontZ, EndDepth: Double;
-  LensTopTransparency, LensBottomTransparency: Double;
+  LensTopTransparency, LensBottomTransparency, OutputScale: Double;
   RenderLens: Boolean;
   RimRadius, LensThickness, BridgeRadius, HingeRadius, PadSize, PadDepth: Single;
   AnchorX, AnchorY: Single;
@@ -473,13 +473,13 @@ var
     if (Part in [gpTemple,gpTip]) and (Settings.TempleDepth <> tdmNormal) then
       Vertices := ClipAtDepthOrigin(Vertices,Settings.TempleDepth = tdmReflectBehind);
     if Length(Vertices) = 0 then Exit;
-    // 組み立てとZ=0での処理を終えた後、描画とプレビューへ渡す座標を拡大する。
+    // 組み立てとZ=0での処理を終えた後、描画とプレビューへ渡す頂点に倍率を適用する。
     for VertexIndex := 0 to High(Vertices) do
       with Vertices[VertexIndex] do
       begin
-        X := X*ModelScale;
-        Y := Y*ModelScale;
-        Z := Z*ModelScale;
+        X := X*OutputScale;
+        Y := Y*OutputScale;
+        Z := Z*OutputScale;
       end;
     Index := Length(Result.Parts);
     SetLength(Result.Parts,Index+1);
@@ -493,6 +493,7 @@ var
 begin
   Result := Default(TGlassesModel);
   Builder := Default(TGlassesMeshBuilder);
+  OutputScale := ModelScale*(Settings.Values[gtBodyScale]/100);
   AnchorX := 0;
   AnchorY := 0;
   Fold := Settings.Values[gtFold]/90;
@@ -594,8 +595,8 @@ begin
       Vec(S*PadSize*0.10,PadSize*0.52,PadSize*0.06),Vec(0,0,PadSize*0.14));
     Finish(gpPad,Side);
   end;
-  Result.AnchorWidth := Ceil(2*AnchorX*ModelScale+2);
-  Result.AnchorHeight := Ceil(2*AnchorY*ModelScale+2);
+  Result.AnchorWidth := Ceil(2*AnchorX*OutputScale+2);
+  Result.AnchorHeight := Ceil(2*AnchorY*OutputScale+2);
 end;
 
 end.

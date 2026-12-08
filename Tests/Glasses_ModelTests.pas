@@ -64,6 +64,51 @@ begin
   Result := not IsNan(Value) and not IsInfinite(Value);
 end;
 
+procedure CheckBodyScale;
+const
+  Percentages: array[0..2] of Double = (1,115.1,400);
+var
+  S: TGlassesSettings;
+  Base, Scaled: TGlassesModel;
+  Percent, Factor: Double;
+  I, J: Integer;
+  V, W: TVertexColorNorm;
+  EdgeX, EdgeY: Single;
+begin
+  S := DefaultGlassesSettings;
+  S.Values[gtRimAngle] := 17;
+  S.DepthOrigin := gdoEar;
+  Base := BuildGlasses(S);
+  EdgeX := 0;
+  EdgeY := 0;
+  for I := 0 to High(Base.Parts) do
+    for V in Base.Parts[I].Vertices do
+    begin
+      EdgeX := Max(EdgeX,Abs(V.X));
+      EdgeY := Max(EdgeY,Abs(V.Y));
+    end;
+  for Percent in Percentages do
+  begin
+    S.Values[gtBodyScale] := Percent;
+    Scaled := BuildGlasses(S);
+    Factor := Percent/100;
+    Check(Length(Scaled.Parts) = Length(Base.Parts),'Body scale changed the number of parts');
+    Check((Scaled.AnchorWidth = Ceil(2*EdgeX*Factor+2)) and
+      (Scaled.AnchorHeight = Ceil(2*EdgeY*Factor+2)),'Body scale did not resize the selection anchor');
+    for I := 0 to High(Base.Parts) do
+    begin
+      Check(Length(Scaled.Parts[I].Vertices) = Length(Base.Parts[I].Vertices),'Body scale changed the mesh topology');
+      for J := 0 to High(Base.Parts[I].Vertices) do
+      begin
+        V := Base.Parts[I].Vertices[J];
+        W := Scaled.Parts[I].Vertices[J];
+        Check((Abs(W.X-V.X*Factor) < 0.001) and (Abs(W.Y-V.Y*Factor) < 0.001) and
+          (Abs(W.Z-V.Z*Factor) < 0.001),'Body scale did not scale uniformly about the origin');
+      end;
+    end;
+  end;
+end;
+
 procedure CheckHingeOrigin;
 var
   S: TGlassesSettings;
@@ -505,6 +550,7 @@ var
   Rim: TGlassesRim;
   Lens: TGlassesLens;
 begin
+  CheckBodyScale;
   CheckHingeOrigin;
   CheckTempleDepth;
   CheckRoundLens;
